@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WebChat for DSH — 平时轻装聊天，干活一键切 Agent</title>
+  <meta name="description" content="dsh-webdemo-chatds — DeepSeek Harness 社区聊天插件，默认轻量对话，需要时无缝派生原生 Agent。" />
+  <style>
+    :root {
+      --bg: #080d18;
+      --card: rgba(16, 24, 42, 0.82);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --border: rgba(148, 163, 184, 0.16);
+      --primary: #4f8cff;
+      --accent: #38bdf8;
+      --green: #34d399;
+      --purple: #a78bfa;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background:
+        radial-gradient(ellipse 75% 45% at 50% -10%, rgba(79, 140, 255, 0.2), transparent 60%),
+        radial-gradient(ellipse 50% 40% at 15% 25%, rgba(56, 189, 248, 0.1), transparent 55%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      overflow-x: hidden;
+    }
+    a { color: inherit; }
+    .container { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+
+    header {
+      position: sticky; top: 0; z-index: 30;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      background: rgba(8, 13, 24, 0.82);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav { display: flex; align-items: center; justify-content: space-between; height: 64px; gap: 14px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1.12rem; text-decoration: none; }
+    .brand-icon {
+      width: 34px; height: 34px; border-radius: 10px;
+      background: linear-gradient(135deg, #4f8cff, #38bdf8);
+      display: inline-flex; align-items: center; justify-content: center; font-size: 1.05rem;
+      box-shadow: 0 6px 20px rgba(79, 140, 255, 0.35);
+    }
+    .nav-links { display: flex; align-items: center; gap: 22px; font-size: 0.9rem; color: var(--muted); }
+    .nav-links a { text-decoration: none; }
+    .nav-links a:hover { color: var(--text); }
+    .nav-actions { display: flex; align-items: center; gap: 10px; }
+    .pill-btn {
+      border: 1px solid var(--border); background: rgba(255,255,255,0.03); color: var(--text);
+      padding: 7px 14px; border-radius: 999px; font-size: 0.84rem; font-weight: 600;
+      cursor: pointer; text-decoration: none; transition: all .18s;
+    }
+    .pill-btn:hover { border-color: var(--primary); color: var(--accent); }
+
+    .hero { padding: 80px 0 52px; text-align: center; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 16px; border-radius: 999px;
+      background: rgba(79, 140, 255, 0.14); border: 1px solid rgba(79, 140, 255, 0.35);
+      color: #93c5fd; font-size: 0.83rem; font-weight: 700; margin-bottom: 22px;
+    }
+    h1 {
+      font-size: clamp(2rem, 4.8vw, 3.45rem); line-height: 1.18; font-weight: 850;
+      letter-spacing: -0.025em; margin-bottom: 18px;
+      background: linear-gradient(180deg, #ffffff 25%, #bfdbfe 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .subtitle { max-width: 700px; margin: 0 auto 32px; font-size: 1.08rem; color: var(--muted); }
+    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; margin-bottom: 46px; }
+    .btn-primary {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: linear-gradient(135deg, #4f8cff, #2563eb); color: #fff; text-decoration: none;
+      padding: 14px 28px; border-radius: 13px; font-weight: 750; font-size: 1rem;
+      box-shadow: 0 12px 30px -8px rgba(79, 140, 255, 0.5); transition: transform .15s;
+    }
+    .btn-primary:hover { transform: translateY(-2px); }
+    .btn-secondary {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: var(--card); color: var(--text); border: 1px solid var(--border);
+      text-decoration: none; padding: 14px 24px; border-radius: 13px; font-weight: 600; font-size: 1rem;
+    }
+    .btn-secondary:hover { border-color: var(--primary); }
+
+    /* Interactive 3-Mode Switcher */
+    .mode-box {
+      max-width: 860px; margin: 0 auto;
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 20px; padding: 24px; text-align: left;
+      box-shadow: 0 24px 50px -24px rgba(2, 6, 23, 0.9);
+    }
+    .mode-tabs { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; }
+    .mode-tab {
+      border: 1px solid var(--border); background: rgba(255,255,255,0.03); color: var(--muted);
+      padding: 9px 18px; border-radius: 12px; font-size: 0.9rem; font-weight: 700; cursor: pointer;
+      transition: all .18s;
+    }
+    .mode-tab.active {
+      background: rgba(79, 140, 255, 0.18); border-color: var(--primary); color: #fff;
+    }
+    .mode-panel {
+      background: #050914; border: 1px solid var(--border); border-radius: 14px; padding: 20px;
+      display: grid; grid-template-columns: 1.4fr 1fr; gap: 18px; align-items: center;
+    }
+    .mode-panel h3 { font-size: 1.15rem; margin-bottom: 8px; color: #fff; }
+    .mode-panel p { font-size: 0.92rem; color: var(--muted); }
+    .mode-tags { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+    .tag {
+      font-size: 0.78rem; font-weight: 700; padding: 5px 11px; border-radius: 999px;
+      background: rgba(52, 211, 153, 0.12); color: var(--green); border: 1px solid rgba(52, 211, 153, 0.25);
+    }
+
+    section { padding: 60px 0; }
+    .sec-head { text-align: center; max-width: 680px; margin: 0 auto 40px; }
+    .sec-kicker { font-size: 0.78rem; font-weight: 800; letter-spacing: 0.12em; color: var(--accent); margin-bottom: 8px; }
+    .sec-title { font-size: clamp(1.6rem, 3vw, 2.2rem); font-weight: 800; margin-bottom: 10px; }
+    .sec-desc { color: var(--muted); }
+
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 20px; }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 18px; padding: 24px; transition: border-color .2s, transform .2s;
+    }
+    .card:hover { border-color: rgba(79, 140, 255, 0.45); transform: translateY(-2px); }
+    .card-icon {
+      width: 42px; height: 42px; border-radius: 12px;
+      background: rgba(79, 140, 255, 0.14); border: 1px solid rgba(79, 140, 255, 0.25);
+      display: inline-flex; align-items: center; justify-content: center; font-size: 1.3rem; margin-bottom: 14px;
+    }
+    .card h3 { font-size: 1.08rem; margin-bottom: 8px; }
+    .card p { font-size: 0.93rem; color: var(--muted); }
+
+    .install-card {
+      background: linear-gradient(135deg, rgba(16, 24, 42, 0.95), rgba(15, 23, 42, 0.85));
+      border: 1px solid rgba(79, 140, 255, 0.35); border-radius: 22px; padding: 32px;
+      display: grid; grid-template-columns: 1.15fr 1fr; gap: 26px; align-items: center;
+    }
+    .code-box {
+      background: #040812; border: 1px solid var(--border); border-radius: 14px;
+      padding: 16px 18px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.84rem; color: #bfdbfe; position: relative; overflow-x: auto;
+    }
+    .copy-btn {
+      position: absolute; top: 10px; right: 10px;
+      border: 1px solid var(--border); background: #0f172a; color: var(--text);
+      padding: 4px 10px; border-radius: 8px; font-size: 0.74rem; cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--primary); color: var(--accent); }
+
+    .notice {
+      margin-top: 26px; padding: 16px 20px; border-radius: 14px;
+      background: rgba(148, 163, 184, 0.08); border: 1px solid var(--border);
+      font-size: 0.86rem; color: var(--muted);
+    }
+
+    footer {
+      border-top: 1px solid var(--border); padding: 34px 0 46px; margin-top: 20px;
+      color: var(--muted); font-size: 0.88rem;
+    }
+    .footer-inner { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 18px; }
+    .footer-links a { color: var(--muted); text-decoration: none; }
+    .footer-links a:hover { color: var(--accent); }
+
+    [data-lang="en"] { display: none; }
+    body.lang-en [data-lang="zh"] { display: none; }
+    body.lang-en [data-lang="en"] { display: initial; }
+    body.lang-en div[data-lang="en"], body.lang-en p[data-lang="en"], body.lang-en h1[data-lang="en"], body.lang-en h2[data-lang="en"], body.lang-en h3[data-lang="en"] { display: block; }
+
+    @media (max-width: 800px) {
+      .nav-links { display: none; }
+      .mode-panel, .install-card { grid-template-columns: 1fr; }
+      .mode-tags { justify-content: flex-start; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="brand" href="#">
+        <span class="brand-icon">💬</span>
+        <span>WebChat for DSH</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#features"><span data-lang="zh">核心特点</span><span data-lang="en">Features</span></a>
+        <a href="#install"><span data-lang="zh">快速安装</span><span data-lang="en">Install</span></a>
+        <a href="https://github.com/RiSASic" target="_blank" rel="noopener">RiSASic</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="pill-btn" id="langToggle" type="button">EN / 中文</button>
+        <a class="pill-btn" href="https://github.com/RiSASic/dsh-webdemo-chatds" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <div class="badge">✨ DeepSeek Harness Community Plugin · v0.12.1 · MIT</div>
+
+      <h1 data-lang="zh">平时轻装聊天<br />需要干活时，一键交给 Agent</h1>
+      <h1 data-lang="en">Chat Lightly by Default<br />Hand Off to DSH Agent When Needed</h1>
+
+      <p class="subtitle" data-lang="zh">
+        在 DeepSeek Harness 里装一个像网页版一样顺手的聊天窗口。直接复用你配好的模型，不强行带工具、不建工作区也能秒开提问；聊完真要改代码时，直接派生 DSH 原生 Agent 分支。
+      </p>
+      <p class="subtitle" data-lang="en">
+        A fast, familiar DeepSeek-style chat plugin inside DeepSeek Harness. Reuse your existing DSH models with zero extra tool overhead, and spin up a native Agent branch only when real edits are needed.
+      </p>
+
+      <div class="cta-row">
+        <a class="btn-primary" href="#install">
+          <span data-lang="zh">⚡ 30 秒安装到 DSH</span>
+          <span data-lang="en">⚡ Install in 30 Seconds</span>
+        </a>
+        <a class="btn-secondary" href="https://github.com/RiSASic/dsh-webdemo-chatds/releases/latest" target="_blank" rel="noopener">
+          <span data-lang="zh">📦 下载最新版 Release</span>
+          <span data-lang="en">📦 Latest Release</span>
+        </a>
+      </div>
+
+      <div class="mode-box">
+        <div class="mode-tabs" id="modeTabs">
+          <button class="mode-tab active" type="button" data-mode="chat">💬 Chat 日常聊天</button>
+          <button class="mode-tab" type="button" data-mode="plan">🔍 Plan 只读分析</button>
+          <button class="mode-tab" type="button" data-mode="agent">🛠️ Agent 工作分支</button>
+        </div>
+        <div class="mode-panel">
+          <div>
+            <h3 id="modeTitle">Chat 模式：打开就能聊，零多余负担</h3>
+            <p id="modeDesc">适合日常问答、翻译、写文案、读上传的 PDF/文档。默认不挂载工具定义，响应更快，按需开启深度思考或联网搜索。</p>
+          </div>
+          <div class="mode-tags" id="modeTags">
+            <span class="tag">默认无工具开销</span>
+            <span class="tag">直接复用 DSH 模型</span>
+            <span class="tag">本地持久化历史</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="sec-head">
+        <div class="sec-kicker">WHY WEBCHAT</div>
+        <h2 class="sec-title" data-lang="zh">不重复造轮子，把 DSH 的能力用得更顺手</h2>
+        <h2 class="sec-title" data-lang="en">Built on DSH, Not Replacing It</h2>
+        <p class="sec-desc" data-lang="zh">把「轻量问答」和「重度 Agent 工程」之间的断层自然接起来</p>
+        <p class="sec-desc" data-lang="en">Bridging everyday Q&amp;A and full-featured Agent engineering inside one tool</p>
+      </div>
+
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-icon">🔑</div>
+          <h3 data-lang="zh">复用 DSH 模型与密钥</h3>
+          <h3 data-lang="en">Shared DSH Models</h3>
+          <p data-lang="zh">直接读取你在 DSH 里配置好的模型列表，不用维护第二套 API Key，支持收藏常用模型和调整思考强度。</p>
+          <p data-lang="en">Uses your existing DSH model catalog and credentials—no duplicate API keys to manage.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">📐</div>
+          <h3 data-lang="zh">公式、图表与会话导出</h3>
+          <h3 data-lang="en">Math, Diagrams &amp; Export</h3>
+          <p data-lang="zh">支持 KaTeX 数学公式、Mermaid 流程图、代码高亮与历史搜索，可一键导出为 Markdown / JSON / ZIP。</p>
+          <p data-lang="en">Full Markdown, KaTeX math, Mermaid diagrams, session search, and Markdown/JSON/ZIP export.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">📂</div>
+          <h3 data-lang="zh">附件上传 &amp; 授权目录只读检索</h3>
+          <h3 data-lang="en">Files &amp; Read-Only Search</h3>
+          <p data-lang="zh">拖拽或粘贴文件即可解读；需要查本机资料时可手动授权只读文件夹，随时可撤销，绝不越权修改。</p>
+          <p data-lang="en">Attach documents directly or grant revocable read-only folder access on your DSH host.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">🪟</div>
+          <h3 data-lang="zh">Agent 侧边伴随聊</h3>
+          <h3 data-lang="en">Agent Side Chat</h3>
+          <p data-lang="zh">在 DSH Agent 跑任务时，旁边开一个独立讨论窗随时追问进度或查概念，不会打乱或改动主任务。</p>
+          <p data-lang="en">Chat alongside an active DSH Agent task using committed checkpoint context without mutating the task.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">🎨</div>
+          <h3 data-lang="zh">自由外观与多语言</h3>
+          <h3 data-lang="en">Custom Appearance</h3>
+          <p data-lang="zh">自由调节主题色、透明度、圆角、阅读宽度和字号，支持浅色/深色跟随与中/英/日三语切换。</p>
+          <p data-lang="en">Customize accent colors, opacity, spacing, font size, and switch between EN / ZH / JA UI.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">📊</div>
+          <h3 data-lang="zh">无缝对接上下文与费用插件</h3>
+          <h3 data-lang="en">Context &amp; Cost Ready</h3>
+          <p data-lang="zh">可选联动 dsh-context、dsh-cost-meter 与语音输入，状态栏直达用量明细；不装也能独立顺畅使用。</p>
+          <p data-lang="en">Optional integration with dsh-context, dsh-cost-meter, and voice input—plain chat works without them.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="install-card">
+        <div>
+          <div class="sec-kicker">QUICK INSTALL</div>
+          <h2 class="sec-title" style="text-align:left;" data-lang="zh">一条命令或在插件管理中安装</h2>
+          <h2 class="sec-title" style="text-align:left;" data-lang="en">Install via DSH Plugin Manager or CLI</h2>
+          <p class="sec-desc" style="margin:12px 0 20px;" data-lang="zh">
+            打开 DSH → 插件（Plugins）→ 添加插件，输入 <code>dsh-webdemo-chatds</code>，启用 <strong>WebChat Main</strong> 即可在左侧看到入口。
+          </p>
+          <p class="sec-desc" style="margin:12px 0 20px;" data-lang="en">
+            Open DSH → Plugins → Add plugin, enter <code>dsh-webdemo-chatds</code>, and enable <strong>WebChat Main</strong>.
+          </p>
+          <a class="btn-secondary" href="https://github.com/RiSASic/dsh-webdemo-chatds/blob/main/README.zh-CN.md" target="_blank" rel="noopener">
+            <span data-lang="zh">📖 查看完整中文文档</span>
+            <span data-lang="en">📖 Full Documentation</span>
+          </a>
+        </div>
+        <div class="code-box">
+          <button class="copy-btn" type="button" id="copyBtn">复制</button>
+          <pre id="installCmd">dsh plugin --profile web add dsh-webdemo-chatds</pre>
+        </div>
+      </div>
+
+      <div class="notice">
+        <span data-lang="zh">声明：本项目为独立开源社区插件，基于 DeepSeek 官方开源 chat-demo 适配，非 DeepSeek 官方产品，不提供免费模型额度。</span>
+        <span data-lang="en">Disclaimer: Independent community plugin adapted from DeepSeek's open-source chat-demo. Not an official DeepSeek product and does not provide free quota.</span>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>WebChat for DSH (dsh-webdemo-chatds) · MIT License · <a href="https://github.com/RiSASic" target="_blank" rel="noopener">RiSASic</a></div>
+      <div class="footer-links">
+        <a href="https://github.com/RiSASic/dsh-webdemo-chatds" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/RiSASic/dsh-webdemo-chatds/releases/latest" target="_blank" rel="noopener">Releases</a>
+        <a href="https://risasic.github.io/TunaKVM/">TunaKVM</a>
+        <a href="https://risasic.github.io/eva-time/">EVA-Time</a>
+        <a href="https://risasic.github.io/dsh-plugin-magi/">MAGI</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const langBtn = document.getElementById('langToggle');
+    if (navigator.language && !navigator.language.toLowerCase().startsWith('zh')) {
+      document.body.classList.add('lang-en');
+    }
+    langBtn.addEventListener('click', () => {
+      document.body.classList.toggle('lang-en');
+      renderMode();
+    });
+
+    const modes = {
+      chat: {
+        zh: { t: 'Chat 模式：打开就能聊，零多余负担', d: '适合日常问答、翻译、写文案、读上传的文档。默认不挂载工具定义，响应更快，按需开启深度思考或联网搜索。', tags: ['默认无工具开销', '直接复用 DSH 模型', '本地持久化历史'] },
+        en: { t: 'Chat Mode: Open and Ask Instantly', d: 'Ideal for daily Q&A, translation, drafting, and reading uploaded docs. Zero tool schemas sent by default; opt into thinking or web search anytime.', tags: ['No Tool Overhead', 'Shared DSH Models', 'Persistent History'] }
+      },
+      plan: {
+        zh: { t: 'Plan 模式：只看不改，放心做方案分析', d: '在你明确授权的目录范围内进行检索和阅读分析，帮你理清思路、对比方案，全程严格只读，绝不改动文件。', tags: ['严格只读授权', '可随时撤销目录', '适合调研与规划'] },
+        en: { t: 'Plan Mode: Read-Only Analysis', d: 'Search and read inside explicitly authorized folders to analyze code or docs safely—strictly read-only with revocable permissions.', tags: ['Strictly Read-Only', 'Revocable Access', 'Great for Research'] }
+      },
+      agent: {
+        zh: { t: 'Agent 工作分支：聊出方案后一键开工', d: '当讨论升级为真正要改代码、跑命令的任务时，直接从该条消息派生 DSH 原生 Agent 分支，完整继承沙箱与审批安全规则。', tags: ['一键派生原生 Agent', '遵守审批与沙箱', '无需重新复述背景'] },
+        en: { t: 'Agent Work Branch: Execute When Ready', d: 'Turn any message into a native DSH Agent task in a registered workspace, keeping full sandbox and approval safeguards.', tags: ['Native DSH Agent', 'Full Sandbox Rules', 'Seamless Handoff'] }
+      }
+    };
+    let activeMode = 'chat';
+    function renderMode() {
+      const en = document.body.classList.contains('lang-en');
+      const m = modes[activeMode][en ? 'en' : 'zh'];
+      document.getElementById('modeTitle').textContent = m.t;
+      document.getElementById('modeDesc').textContent = m.d;
+      document.getElementById('modeTags').innerHTML = m.tags.map(x => `<span class="tag">${x}</span>`).join('');
+    }
+    document.querySelectorAll('.mode-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.mode-tab').forEach(t => t.classList.remove('active'));
+        tab.classList.add('active');
+        activeMode = tab.dataset.mode;
+        renderMode();
+      });
+    });
+    renderMode();
+
+    document.getElementById('copyBtn').addEventListener('click', (e) => {
+      navigator.clipboard.writeText(document.getElementById('installCmd').textContent).then(() => {
+        e.target.textContent = document.body.classList.contains('lang-en') ? 'Copied!' : '已复制';
+        setTimeout(() => { e.target.textContent = document.body.classList.contains('lang-en') ? 'Copy' : '复制'; }, 1600);
+      });
+    });
+  </script>
+</body>
+</html>
