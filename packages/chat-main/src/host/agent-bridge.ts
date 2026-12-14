@@ -3,10 +3,9 @@ import { randomUUID } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { installModelSelection, type AgentRegistry, type CreateAgentOptions } from '@deepseek-ai/dsh-agent'
-import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import {
-  SessionId, SessionLogOffset, type SessionEvent,
+  buildForkSeed, SessionId, SessionLogOffset, type SessionEvent,
 } from '@deepseek-ai/dsh-session'
 import { eventsToWireMessages } from './sessions.js'
 

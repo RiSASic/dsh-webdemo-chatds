@@ -20,13 +20,13 @@ const config: MainConfig = {
   ],
 }
 
-/** 假 ctx:credentials.resolve 返回测试 key;不读取真实凭证。 */
+/** 假 ctx:deepseekAuth.authorize 返回测试 key;不读取真实凭证。 */
 function fakeCtx() {
   return {
     get(name: string) {
-      if (name === 'credentials') {
+      if (name === 'deepseekAuth') {
         return {
-          resolve: async () => ({ value: 'sk-test-key', source: 'test' }),
+          authorize: async () => ({ kind: 'api-key', headers: { 'x-api-key': 'sk-test-key' } }),
         }
       }
       return undefined
@@ -167,4 +167,30 @@ describe('P2-C:思考档位解析(不静默升降档)', () => {
     expect(resolveThinking('off', 'generic', { ...reasoning, efforts: reasoning.efforts.slice(1) })).toMatchObject({ unsupported: true })
     expect(resolveThinking('high', 'generic')).toMatchObject({ unsupported: true })
   })
+})
+
+it('forwards all account headers to each authorized Rich destination', async () => {
+  const headers = { 'x-dsh-auth-token': 'test-account', 'x-client-id': 'test-device' }
+  const authorize = vi.fn(async () => ({ kind: 'account', headers }))
+  const gateway = new RichGateway({ get: (name: string) => name === 'deepseekAuth' ? { authorize } : undefined } as never, config)
+  const { requests } = captureFetch()
+  const signal = new AbortController().signal
+  for await (const event of gateway.stream(minimalBody, signal)) {
+    if (event.type === 'message_stop') break
+  }
+  const fetchMock = vi.mocked(fetch)
+  fetchMock.mockResolvedValueOnce(Response.json({ text: 'ok' }))
+  await gateway.transcribe(new Uint8Array(1), signal)
+  fetchMock.mockResolvedValueOnce(Response.json({ id: 'file' }))
+  await gateway.uploadToFilesApi({ name: 'a.pdf', bytes: () => new Uint8Array(1) }, signal)
+  expect(requests[0]!.url).toBe('https://api.example.com/anthropic/v1/messages')
+  expect(authorize).toHaveBeenCalledTimes(3)
+  for (const [index, [url, init]] of fetchMock.mock.calls.entries()) {
+    expect(authorize).toHaveBeenNthCalledWith(index + 1, expect.objectContaining({
+      consumer: 'dsh-webdemo-chatds', accepts: ['api-key', 'account'], billing: 'auto',
+      destination: { url }, apiKeyHeaders: ['x-api-key'],
+    }))
+    expect(init?.headers).toMatchObject(headers)
+    expect(init?.headers).not.toHaveProperty('x-api-key')
+  }
 })

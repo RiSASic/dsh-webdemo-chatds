@@ -1,3 +1,4 @@
+import { matchesRefusal, useChatDesign } from '../../services/chatDesign.js'
 import clsx from 'clsx'
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -12,6 +13,7 @@ import { ImportModal } from '../session/ImportModal.js'
 import {
   IconChevronDownOutline14,
   IconMicOutline16,
+  IconPaperclipOutline16,
   IconSearchOutline16,
   IconSendOutline16,
   IconStopFill16,
@@ -25,10 +27,10 @@ import {
   useChatStore,
   useInputState,
   updateInputState,
-  uploadAttachment,
+  queueDraftAttachments,
+  discardDraftUpload,
   removeAttachment,
   selectModel,
-  createSession,
 } from '../../store/workspace.js'
 import { translate, useTranslate } from '../../i18n/index.js'
 import { api } from '../../services/api.js'
@@ -41,32 +43,30 @@ import styles from './ChatInput.module.css'
 const EMPTY_ATTACHMENTS: never[] = []
 
 /** 输入框(P2-A):输入 + 附件预览;左下角模式/思考/搜索/本地检索;右下角模型选择与发送/停止 */
-export const ChatInput = memo(function ChatInput({ sessionId, navigationAvailable, onOpenNavigation }: {
+export const ChatInput = memo(function ChatInput({ sessionId, navigationAvailable, onOpenNavigation, status }: {
   sessionId: string | null
   /** R8.6(11.2):「定位消息」入口移入 Composer 左侧图标区(原悬浮胶囊违和)。 */
   navigationAvailable?: boolean
   onOpenNavigation?: () => void
+  status?: ReactNode
 }) {
   // 切换目标时重建输入状态(会话偏好由 store 恢复)
   return <Input key={sessionId === null ? 'new' : `session:${sessionId}`} sessionId={sessionId}
-    navigationAvailable={navigationAvailable} onOpenNavigation={onOpenNavigation} />
+    navigationAvailable={navigationAvailable} onOpenNavigation={onOpenNavigation} status={status} />
 })
 
-const Input = ({ sessionId, navigationAvailable, onOpenNavigation }: {
+const Input = ({ sessionId, navigationAvailable, onOpenNavigation, status }: {
   sessionId: string | null
   navigationAvailable?: boolean
   onOpenNavigation?: () => void
+  status?: ReactNode
 }) => {
   const t = useTranslate()
   // R8.5:草稿文本持久在 store(键 = sessionId 或 'new');发送成功后由 setText('') 归零。
   const draftKey = sessionId ?? 'new'
-  const [text, setTextState] = useState(() => readDraftText(draftKey))
+  const text = useChatStore((state) => state.draftTexts[draftKey] ?? '')
   const setText = (value: string | ((previous: string) => string)) => {
-    setTextState((previous) => {
-      const next = typeof value === 'function' ? value(previous) : value
-      saveDraftText(draftKey, next)
-      return next
-    })
+    saveDraftText(draftKey, typeof value === 'function' ? value(readDraftText(draftKey)) : value)
   }
   const streaming = useChatStore(
     (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
@@ -84,9 +84,8 @@ const Input = ({ sessionId, navigationAvailable, onOpenNavigation }: {
   const isMobile = useIsMobile()
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const creatingSession = useRef<Promise<string> | null>(null)
-  const [uploading, setUploading] = useState(false)
-  const [uploadQueue, setUploadQueue] = useState<{ file: File; error?: string }[]>([])
+  const uploadQueue = useChatStore((state) => state.draftUploads[draftKey] ?? EMPTY_ATTACHMENTS)
+  const uploading = uploadQueue.some((item) => item.error === undefined)
   const [permissionsOpen, setPermissionsOpen] = useState(false)
   /** R8 模板「插入并发送」:先写入草稿再在下一帧自动发送。 */
   const autoSendRef = useRef(false)
@@ -99,14 +98,26 @@ const Input = ({ sessionId, navigationAvailable, onOpenNavigation }: {
   const dshSpeechAvailable = useChatStore((state) => state.settings?.dshSpeechAvailable === true)
   const sendShortcut = useChatStore((state) => state.settings?.sendShortcut ?? 'enter')
 
+  const permits = (content: string) => {
+    const { refusal } = useChatDesign.getState().design
+    if (!matchesRefusal(content, refusal)) return true
+    showToast(refusal.message.trim() || t('localInputRefusal'))
+    return false
+  }
+
+  const city = useChatDesign((state) => state.design.location ? state.design.city.trim() : '')
+  const [attachedCity, setAttachedCity] = useState('')
+  useEffect(() => setAttachedCity(''), [city])
+
   // 模板「插入并发送」:文本就绪且无上传占用时自动触发一次发送
   useEffect(() => {
     if (!autoSendRef.current) return
     if (streaming || uploading) return
     autoSendRef.current = false
-    if (text.trim() !== '') {
+    if (text.trim() !== '' && permits(text)) {
       const cloud = pending.some((file) => file.handling === 'cloud-files-api')
       void sendMessage(session, text, input, cloud)
+      setAttachedCity('')
       setText('')
     }
   })
@@ -117,7 +128,10 @@ const Input = ({ sessionId, navigationAvailable, onOpenNavigation }: {
     }
     // 文本由提交动作读取最新快照,不使用上一次渲染的草稿。
     const cloud = pending.some((file) => file.handling === 'cloud-files-api')
-    void sendMessage(session, text, input, cloud)
+    const content = city && attachedCity === city ? `${text.trim()}\n\n${t('cityContext', { city })}`.trim() : text
+    if (!permits(content)) return
+    void sendMessage(session, content, input, cloud)
+    setAttachedCity('')
     setText('')
     if (isMobile) {
       textareaRef.current?.blur()
@@ -139,29 +153,24 @@ const Input = ({ sessionId, navigationAvailable, onOpenNavigation }: {
     && (text.trim() !== '' || pending.some((file) => file.handling !== 'unsupported'))
   const canToggleThinking = (input.channel !== 'rich' || richReady)
     && efforts.includes('off') && efforts.some((effort) => effort !== 'off')
-  const handleFiles = async (files: FileList | File[]) => {
-    const selected = Array.from(files)
-    if (selected.length === 0) return
-    setUploading(true)
+  const handleFiles = (files: FileList | File[]) => queueDraftAttachments(sessionId, input, Array.from(files))
+  const pastePlainText = async () => {
     try {
-      // R8.5:欢迎页上传附件 → 预建 draft 占位会话(首条消息前不出现在历史),并迁移已输入文本。
-      const id = sessionId ?? await (creatingSession.current ??= createSession(input, { draft: true, carryDraft: true }))
-      setUploadQueue((queue) => [...queue.filter((item) => !selected.includes(item.file)), ...selected.map((file) => ({ file }))])
-      for (const file of selected) {
-        try {
-          await uploadAttachment(id, file)
-          setUploadQueue((queue) => queue.filter((item) => item.file !== file))
-        } catch (error) {
-          setUploadQueue((queue) => queue.map((item) => item.file === file
-            ? { file, error: error instanceof Error ? error.message : String(error) }
-            : item))
-        }
-      }
-    } catch (error) {
-      creatingSession.current = null
-      showToast(error instanceof Error ? error.message : String(error))
-    } finally {
-      setUploading(false)
+      const value = await navigator.clipboard.readText()
+      const textarea = textareaRef.current
+      if (!textarea?.isConnected || !value) return
+      const start = textarea.selectionStart
+      const end = textarea.selectionEnd
+      const current = readDraftText(draftKey)
+      setText(current.slice(0, start) + value + current.slice(end))
+      requestAnimationFrame(() => {
+        if (!textarea.isConnected) return
+        textarea.focus({ preventScroll: true })
+        textarea.setSelectionRange(start + value.length, start + value.length)
+      })
+    } catch {
+      showToast(t('pastePlainTextShortcut'))
+      textareaRef.current?.focus({ preventScroll: true })
     }
   }
   const dragging = useFileDrop((files) => { void handleFiles(files) })
@@ -193,7 +202,7 @@ const Input = ({ sessionId, navigationAvailable, onOpenNavigation }: {
           <span>{t('modelBlockedBanner')}</span>
         </div>
       )}
-      {permissionsOpen && <Modal title="插件权限" onClose={() => setPermissionsOpen(false)}>
+      {permissionsOpen && <Modal title={t('toolPermissions')} className={styles.permissionDialog} closable onClose={() => setPermissionsOpen(false)}>
         <ToolPermissions sessionId={sessionId} />
       </Modal>}
       {voiceOpen && <VoiceInput localEngine={dshSpeechAvailable} onClose={() => setVoiceOpen(false)} onText={(value) => {
@@ -202,6 +211,24 @@ const Input = ({ sessionId, navigationAvailable, onOpenNavigation }: {
         textareaRef.current?.focus({ preventScroll: true })
       }} />}
       {importOpen && <ImportModal onClose={() => setImportOpen(false)} />}
+      {status && <div className={styles.composerStatus} data-chatds-composer-status="">{status}</div>}
+      {(pending.length > 0 || uploadQueue.length > 0) && <div className={styles.attachments}>
+        <div className={styles.fileRow} data-chatds-draft-files="">
+          {pending.map((attachment) => (
+            <FileCard key={attachment.id} name={attachment.name} size={attachment.size}
+              preview={sessionId && ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(attachment.mimeType)
+                ? 'api/files?' + new URLSearchParams({ sessionId, preview: attachment.id }) : undefined}
+              status={attachment.handling === 'unsupported' ? 'error' : 'done'} error={attachment.error}
+              onRemove={sessionId === null ? undefined : () => void removeAttachment(sessionId, attachment.id).catch((error: Error) => showToast(error.message))} />
+          ))}
+          {uploadQueue.map(({ file, error }) => <FileCard key={file.name} name={file.name} size={file.size}
+            status={error !== undefined ? 'error' : 'uploading'} error={error}
+            onRetry={error !== undefined ? () => void queueDraftAttachments(sessionId, input, [file], true) : undefined}
+            onRemove={error !== undefined ? () => discardDraftUpload(sessionId, file) : undefined} />)}
+        </div>
+        {pending.some((attachment) => attachment.handling === 'cloud-files-api') &&
+          <small className={styles.attachmentHint}>{t('cloudAttachmentHint')}</small>}
+      </div>}
       <div className={styles.textareaWrapper}>
         <textarea
           ref={textareaRef}
@@ -231,21 +258,11 @@ const Input = ({ sessionId, navigationAvailable, onOpenNavigation }: {
           {`${text}\n`}
         </div>
       </div>
-      {/* 附件预览(P2-F):文件名/大小/处理方式;可删除 */}
-      {(pending.length > 0 || uploadQueue.length > 0) && (
-        <div className={styles.fileRow}>
-          {pending.map((attachment) => (
-            <FileCard key={attachment.id} name={attachment.name} size={attachment.size}
-              status={attachment.handling === 'unsupported' ? 'error' : 'done'} error={attachment.error}
-              onRemove={sessionId === null ? undefined : () => void removeAttachment(sessionId, attachment.id).catch((error: Error) => showToast(error.message))} />
-          ))}
-          {uploadQueue.map(({ file, error }, index) => <FileCard key={`${file.name}-${index}`} name={file.name} size={file.size}
-            status={error ? 'error' : 'uploading'} error={error} onRetry={error ? () => void handleFiles([file]) : undefined}
-            onRemove={error ? () => setUploadQueue((queue) => queue.filter((item) => item.file !== file)) : undefined} />)}
-          {pending.some((attachment) => attachment.handling === 'cloud-files-api') &&
-            <small>发送时由 DeepSeek 云端解析 PDF 或图片。文件引用可用于后续对话。</small>}
-        </div>
-      )}
+      {city && <div className={styles.locationRow}>
+        <label><input type="checkbox" checked={attachedCity === city}
+          onChange={(event) => setAttachedCity(event.target.checked ? city : '')} /> {t('attachCity')}</label>
+        {attachedCity === city && <small>{t('cityContext', { city })} · {t('citySharing')}</small>}
+      </div>}
       <div className={styles.functionRow} data-webchat-composer-bar="">
         <div className={styles.toggles} data-webchat-toggles="">
           <input ref={fileInputRef} type="file" multiple hidden onChange={(event) => {
@@ -283,6 +300,7 @@ const Input = ({ sessionId, navigationAvailable, onOpenNavigation }: {
                 toggle={() => updateInputState(sessionId, { localSearch: !input.localSearch })} />
               <h3>{t('menuAttachmentsExt')}</h3>
               <button type="button" onClick={() => { close(); fileInputRef.current?.click() }}>{t('uploadFile')}</button>
+              <button type="button" onClick={() => { close(); void pastePlainText() }}>{t('pastePlainText')}</button>
               {voiceAvailable && <button type="button" onClick={() => { close(); setVoiceOpen(true) }}>{t('voiceInput')}</button>}
               <button type="button" onClick={() => { close(); setPermissionsOpen(true) }}>{t('pluginPermissions')}</button>
               <button type="button" onClick={() => { close(); setImportOpen(true) }}>{t('importSessionArchive')}</button>
@@ -317,6 +335,8 @@ const Input = ({ sessionId, navigationAvailable, onOpenNavigation }: {
             </>}>
             {(close) => <ModelOptions current={currentModel} sessionId={sessionId} close={close} />}
           </ComposerMenu>
+          <button type="button" className={styles.voiceButton} aria-label={t('uploadFile')} title={t('uploadFile')}
+            onClick={() => fileInputRef.current?.click()}><IconPaperclipOutline16 /></button>
           {streaming && sessionId ? (
             <button
               type="button"
@@ -449,8 +469,10 @@ function CapabilitySwitch({ label, checked, disabled, toggle }: {
  *   写入类/未标记工具执行时需要本次确认。
  */
 function ToolPermissions({ sessionId }: { sessionId: string | null }) {
+  const t = useTranslate()
   const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof api.toolPermissions>>>()
   const [busy, setBusy] = useState(false)
+  const writing = useRef(false)
   const [error, setError] = useState('')
   useEffect(() => {
     let active = true
@@ -461,30 +483,39 @@ function ToolPermissions({ sessionId }: { sessionId: string | null }) {
     }
     return () => { active = false }
   }, [sessionId])
-  if (sessionId === null) return <p>打开一条会话后,可以为该会话单独授权工具。</p>
+  if (sessionId === null) return <p>{t('toolPermissionOpenSession')}</p>
   const toggle = async (name: string) => {
-    if (!catalog || busy) return
+    if (!catalog || writing.current) return
+    writing.current = true
     setBusy(true)
     setError('')
     const next = catalog.supported.map((tool) => tool.name === name ? { ...tool, enabled: !tool.enabled } : tool)
     try {
       await api.setToolGrants(sessionId, next.filter((tool) => tool.enabled).map((tool) => tool.name))
-      setCatalog({ ...catalog, supported: next })
+      setCatalog(await api.toolPermissions(sessionId))
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     } finally {
+      writing.current = false
       setBusy(false)
     }
   }
-  return <div className={styles.toolPermissions}>
+  return <div className={styles.toolPermissions} aria-busy={busy}>
     {error && <p role="alert">{error}</p>}
     {catalog ? <>
-      <p>ChatDS 本地只读工具(不收费):仅在兼容模型的 Plan 模式启用本地检索时可用。</p>
-      {catalog.supported.map((tool) => <CapabilitySwitch key={tool.name}
-        label={tool.name === 'chatds_search_files' ? '搜索授权目录' : '读取授权文件片段'}
-        checked={tool.enabled} disabled={busy} toggle={() => void toggle(tool.name)} />)}
-    </> : sessionId !== null ? <p role="status">正在读取本地工具权限…</p> : null}
-    <p>需要审批的工具可在 DSH Agent 中使用。</p>
+      <p>{t('toolPermissionHelp')}</p>
+      {catalog.supported.map((tool) => {
+        const label = t(tool.name === 'chatds_search_files' ? 'toolPermissionSearch' : 'toolPermissionRead')
+        return <div className={styles.permissionRow} key={tool.name}>
+          <span>{label}</span>
+          <button type="button" role="switch" aria-label={label} aria-checked={tool.enabled}
+            aria-disabled={busy} className={styles.permissionSwitch} onClick={() => void toggle(tool.name)}>
+            <span className={styles.switchTrack} aria-hidden="true" />
+          </button>
+        </div>
+      })}
+    </> : !error && <p role="status">{t('toolPermissionLoading')}</p>}
+    <p>{t('toolPermissionApproval')}</p>
   </div>
 }
 

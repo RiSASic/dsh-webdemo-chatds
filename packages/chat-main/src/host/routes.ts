@@ -1,21 +1,22 @@
+import { z } from 'zod'
+import { BridgeError, type ChatDSSessionBridge } from './session-bridge.js'
 /**
  * 路由注册(P2)— 页面、静态资源与 API,全部经 ctx.webServer.register()(官方路由接口),
  * 用 ctx.effect 包裹由调用方释放;停用插件即摘路由。
  *
- * 鉴权:与官方 /api 网关同一道栅栏 —— ctx.connection.requestRejection(req)
- * (dsh-client-connection/src/rpc-host.ts;better-sidebar 的官方范本同款写法)。
- * 页面未认证时 303 到官方认证入口(authenticatedUrl);API 未认证一律 403。
- *
+ * 宿主负责请求准入。未登录时页面提供手动登录入口，API 返回 JSON。
  * 静态资源缓存策略照抄官方 dsh-client-modules:HTML no-cache;版本化资产 immutable;
  * 其余 no-cache + 弱 ETag + 304。
  */
 
-import { createReadStream, existsSync, statSync } from 'node:fs'
-import { access, readFile, realpath, stat } from 'node:fs/promises'
+import { createReadStream, createWriteStream, existsSync, openAsBlob, statSync } from 'node:fs'
+import { access, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { pipeline } from 'node:stream/promises'
 import { extname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
-// Context 合并来源(connection 的 requestRejection 栅栏、webServer 路由)。
+import { admitRequest } from './admission.js'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type {
@@ -34,9 +35,10 @@ import { replayChatSession, WorkspaceSessionUnavailable } from './sessions.js'
 import type { WorkspaceSessions } from './sessions.js'
 import type { TurnRunner } from './turns.js'
 import type { RichGateway } from './rich.js'
-import { receiveUpload, wireAttachment, attachmentsDir, readStoredFile } from './files.js'
+import { receiveUpload, wireAttachment, attachmentsDir, isPreviewableAttachment, readStoredFile } from './files.js'
 import { unlinkSync } from 'node:fs'
 import type { LocalSearchEngine } from './local-search.js'
+import type { ChatPartitionStore } from './partitions.js'
 import type { WorkspaceStore } from './store.js'
 import type { MainConfig } from './config.js'
 import { pluginIntegrations } from './integrations.js'
@@ -72,6 +74,7 @@ import {
   readableMarkdown,
   handoverText,
   importParsedSession,
+  MAX_IMPORT_ARCHIVE_BYTES,
   parseArchive,
 } from './archive.js'
 import type { WireModelCatalog, WireModelEntry, PromptTemplate } from '@dsh-chat/shared'
@@ -94,6 +97,8 @@ const MIME_BY_EXT: Record<string, string> = {
 export interface RouteDeps {
   config: MainConfig
   sessions: WorkspaceSessions
+  partitions?: ChatPartitionStore
+  bridge?: ChatDSSessionBridge
   turns: TurnRunner
   gateway: RichGateway
   search: LocalSearchEngine
@@ -106,8 +111,8 @@ export interface RouteDeps {
 
 /** R8.5:DSH 语音输入组件提供的转写服务(experimental-voice-input bundle;可选)。 */
 interface DshSpeechLike {
-  listProviders(): readonly unknown[]
-  resolve(request: { audio: Uint8Array }): unknown
+  listProviders(): readonly { id: string; name: string }[]
+  resolve(request: { audio: Uint8Array; providerId?: string }): unknown
   transcribe(spec: unknown, signal: AbortSignal): Promise<{ text?: unknown }>
 }
 
@@ -128,6 +133,8 @@ async function settingsView(ctx: Context, settings: WorkspaceSettings): Promise<
     // voiceAvailable = 用户偏好(enableVoiceInput)——唯一决定麦克风入口显示。
     // 旧实现把服务可用性混入 voiceAvailable,导致关闭语音后 Composer 按钮仍然显示。
     dshSpeechAvailable: speech !== undefined,
+    dshSpeechProviders: (speech?.listProviders() ?? []).flatMap((provider) =>
+      typeof provider?.id === 'string' && typeof provider.name === 'string' ? [{ id: provider.id, name: provider.name }] : []),
     voiceAvailable: settings.enableVoiceInput === true,
   }
 }
@@ -143,6 +150,26 @@ async function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer>
     chunks.push(buf)
   }
   return Buffer.concat(chunks)
+}
+
+class ImportUploadTooLarge extends Error {
+  constructor() {
+    super(`归档超过上传大小上限(${MAX_IMPORT_ARCHIVE_BYTES / 1024 / 1024} MiB)。`)
+  }
+}
+
+async function saveImportUpload(req: IncomingMessage, path: string): Promise<void> {
+  if (Number(req.headers['content-length']) > MAX_IMPORT_ARCHIVE_BYTES) throw new ImportUploadTooLarge()
+  let size = 0
+  const boundedBody = async function* () {
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      const bytes = chunk as Buffer
+      size += bytes.length
+      if (size > MAX_IMPORT_ARCHIVE_BYTES) throw new ImportUploadTooLarge()
+      yield bytes
+    }
+  }
+  await pipeline(boundedBody(), createWriteStream(path, { flags: 'wx', mode: 0o600 }))
 }
 
 /** 读取请求体(JSON,带上限)。 */
@@ -167,10 +194,11 @@ function sendError(res: ServerResponse, status: number, message: string): void {
 function openSse(res: ServerResponse): { emit: (frame: ChatStreamFrame) => void; close: () => void } {
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
-    'cache-control': 'no-cache',
+    'cache-control': 'no-cache, no-transform',
     connection: 'keep-alive',
     'x-accel-buffering': 'no',
   })
+  res.flushHeaders()
   let closed = false
   const heartbeat = setInterval(() => {
     if (!closed) res.write(': keep-alive\n\n')
@@ -214,34 +242,44 @@ export function registerRoutes(ctx: Context, deps: RouteDeps): () => void {
     },
   })
 
-  /** 官方栅栏:非可信请求(Host/Origin fence)一律 403。 */
-  const fenced = (req: IncomingMessage): boolean =>
-    ctx.connection.requestRejection(req) === undefined
-
-  const guard = (req: IncomingMessage, res: ServerResponse): boolean => {
-    if (!fenced(req)) {
-      sendError(res, 403, 'forbidden')
-      return false
-    }
-    return true
+  const guard = (req: IncomingMessage, res: ServerResponse) => {
+    const { peer, error } = admitRequest(ctx, req)
+    if (error) sendError(res, error.status, error.message)
+    return peer
   }
 
-  /**
-   * 页面守卫:未认证(无 dsh-auth cookie)时 303 跳转到官方认证入口
-   * (connection.authenticatedUrl = 官方根路径 + 进程启动 token;官方在 '/' 完成
-   * token→cookie 交换,与全新浏览器打开官方 SPA 的路径一致)。已认证直接放行。
-   */
   const guardPage = (req: IncomingMessage, res: ServerResponse): boolean => {
-    const rejection = ctx.connection.requestRejection(req)
-    if (rejection === undefined) return true
-    if (rejection === 401) {
-      const origin = ctx.webServer.getOrigin()
-      res.writeHead(303, { 'cache-control': 'no-store', location: ctx.connection.authenticatedUrl(origin) })
-      res.end()
-      return false
+    const { error } = admitRequest(ctx, req)
+    if (!error) return true
+    if (error.status === 401) {
+      res.writeHead(401, { 'cache-control': 'no-store', 'content-type': 'text/html; charset=utf-8' })
+      res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>需要登录</title><h1>需要登录</h1><p>请先登录 DeepSeek Harness，再打开 WebChat。</p><a href="/" target="_top">返回宿主首页登录</a></html>')
+    } else {
+      sendError(res, error.status, error.message)
     }
-    sendError(res, 403, 'forbidden')
     return false
+  }
+
+  const partitions = deps.partitions
+  if (partitions !== undefined) {
+    disposers.push(register({
+      kind: 'exact',
+      path: `${apiPrefix}/partitions`,
+      handler: async (req, res) => {
+        if (!guard(req, res)) return
+        if (req.method === 'GET') {
+          sendJson(res, 200, await partitions.read())
+        } else if (req.method === 'POST') {
+          try {
+            sendJson(res, 200, await partitions.change(await readJsonBody(req, 4096)))
+          } catch {
+            sendError(res, 400, 'Invalid partition change')
+          }
+        } else {
+          sendError(res, 405, 'method not allowed')
+        }
+      },
+    }))
   }
 
   if (deps.sidecar !== undefined) {
@@ -375,6 +413,60 @@ export function registerRoutes(ctx: Context, deps: RouteDeps): () => void {
     },
   }))
 
+  const bridge = deps.bridge
+  if (bridge) {
+    const relay = (part: string, handler: (req: IncomingMessage, res: ServerResponse, signal: AbortSignal) => Promise<void>) => {
+      disposers.push(register({ kind: 'exact', path: `${apiPrefix}/bridge/${part}`, handler: async (req, res) => {
+        // The detached repository has no DSH workspace assignment for delegated peers.
+        const peer = guard(req, res)
+        if (!peer) return
+        if (peer.principal.kind !== 'owner') {
+          sendError(res, 403, 'forbidden')
+          return
+        }
+        const abort = new AbortController()
+        const cancel = () => abort.abort()
+        res.once('close', cancel)
+        try {
+          await handler(req, res, AbortSignal.any([abort.signal, AbortSignal.timeout(65_000)]))
+        } catch (error) {
+          if (!res.destroyed) {
+            if (error instanceof BridgeError) sendError(res, error.status, error.message)
+            else if (error instanceof z.ZodError || error instanceof SyntaxError) sendError(res, 400, 'Invalid ChatDS request.')
+            else sendError(res, 503, 'The operation failed. Retry or check the configured service.')
+          }
+        } finally { res.off('close', cancel) }
+      } }))
+    }
+    relay('translation', async (req, res, signal) => {
+      if (req.method === 'GET') {
+        sendJson(res, 200, await bridge.translationOptions(signal))
+      } else if (req.method === 'POST') {
+        const data = z.object({ id: z.string().max(120), messageId: z.string().max(160), index: z.number().int().min(0).max(500),
+          locale: z.enum(['zh-CN', 'en-US', 'ja-JP']), provider: z.enum(['bing', 'google']) }).parse(await readJsonBody(req, 2048))
+        sendJson(res, 200, await bridge.translate(data.id, data.messageId, data.index, data.locale, data.provider, signal))
+      } else sendError(res, 405, 'method not allowed')
+    })
+    relay('history', async (req, res, signal) => {
+      if (req.method !== 'POST') { sendError(res, 405, 'method not allowed'); return }
+      const options = z.object({ query: z.string().trim().min(2).max(160), partition: z.union([z.uuid(), z.literal('')]).optional(),
+        from: z.number().int().nonnegative().optional(), to: z.number().int().nonnegative().optional() }).parse(await readJsonBody(req, 2048))
+      sendJson(res, 200, await bridge.search(options, signal))
+    })
+    relay('memory', async (req, res) => {
+      if (req.method === 'GET') sendJson(res, 200, { memories: await bridge.memories() })
+      else if (req.method === 'PUT') {
+        const input = z.object({ id: z.uuid().optional(), text: z.string().trim().min(1).max(600), category: z.string().trim().max(80),
+          partition: z.uuid().nullable() }).parse(await readJsonBody(req, 8192))
+        sendJson(res, 200, await bridge.saveMemory(input))
+      } else if (req.method === 'DELETE') {
+        const { id } = z.object({ id: z.uuid() }).parse(await readJsonBody(req, 1024))
+        await bridge.deleteMemory(id)
+        sendJson(res, 200, { ok: true })
+      } else sendError(res, 405, 'method not allowed')
+    })
+  }
+
   // ── 会话列表/创建 ──
   disposers.push(register({
     kind: 'exact',
@@ -407,7 +499,8 @@ export function registerRoutes(ctx: Context, deps: RouteDeps): () => void {
     kind: 'prefix',
     path: `${apiPrefix}/sessions`,
     handler: async (req, res) => {
-      if (!guard(req, res)) return
+      const peer = guard(req, res)
+      if (!peer) return
       const url = new URL(req.url ?? '/', 'http://x')
       const rest = url.pathname.slice(`${apiPrefix}/sessions/`.length)
       const id = rest.split('/')[0] ?? ''
@@ -416,6 +509,22 @@ export function registerRoutes(ctx: Context, deps: RouteDeps): () => void {
         return
       }
       const action = rest.slice(id.length).replace(/^\//, '')
+      if (action === 'messages' && req.method === 'DELETE') {
+        if (peer.principal.kind !== 'owner' || deps.sidecar) {
+          sendError(res, 403, 'forbidden')
+          return
+        }
+        const body = await readJsonBody(req, 2_000_000).catch(() => undefined)
+        const validation = z.object({ ids: z.array(z.string().min(1).max(160)).min(1).max(10000) }).safeParse(body)
+        if (!validation.success) {
+          sendError(res, 400, 'Invalid message selection.')
+          return
+        }
+        const result = await deps.sessions.deleteMessages(id, [...new Set(validation.data.ids)], () => !deps.turns.isRunning(id))
+        if (result === 'ok') sendJson(res, 200, { ok: true })
+        else sendError(res, result === 'missing' ? 404 : 409, 'The conversation is unavailable or the selected messages changed.')
+        return
+      }
       if (action === 'tools') {
         if (!(await deps.sessions.liveSession(id))) {
           sendError(res, 404, 'session not found')
@@ -474,8 +583,8 @@ export function registerRoutes(ctx: Context, deps: RouteDeps): () => void {
       }
       if (req.method === 'PUT' && action === 'pin') {
         const body = await readJsonBody(req, 4096).catch(() => undefined) as { pinned?: unknown } | undefined
-        if (typeof body?.pinned !== 'boolean' || deps.turns.isRunning(id)) {
-          sendError(res, 400, '请在回复结束后变更置顶状态')
+        if (typeof body?.pinned !== 'boolean') {
+          sendError(res, 400, '置顶状态无效')
         } else if (await deps.sessions.setPinned(id, body.pinned)) {
           sendJson(res, 200, { ok: true })
         } else {
@@ -553,6 +662,9 @@ export function registerRoutes(ctx: Context, deps: RouteDeps): () => void {
         const replay = replayChatSession(events)
         const wire: WireSession = {
           versions: replay.versions,
+          versionSources: Object.fromEntries(replay.tree.flatMap(({ message }) =>
+            message.provenance ? [[message.id, message.provenance]] : [])),
+          ...(summary?.provenance ? { provenance: summary.provenance } : {}),
           id,
           title: summary?.title ?? '新对话',
           createdAt: summary?.createdAt ?? (events[0]?.time ?? Date.now()),
@@ -743,6 +855,24 @@ export function registerRoutes(ctx: Context, deps: RouteDeps): () => void {
           sendError(res, 400, 'sessionId is required')
           return
         }
+        const previewId = url.searchParams.get('preview')
+        if (previewId) {
+          const file = await deps.store.getAttachment(previewId)
+          if (!file || file.archiveOnly || file.sessionId !== sessionId || !isPreviewableAttachment(file.mimeType)) {
+            sendError(res, 404, 'Image preview unavailable')
+            return
+          }
+          try {
+            const bytes = readStoredFile(file)
+            res.writeHead(200, {
+              'content-type': file.mimeType, 'content-length': bytes.length, 'cache-control': 'no-store',
+              'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin',
+            }).end(bytes)
+          } catch {
+            sendError(res, 404, 'Image preview unavailable')
+          }
+          return
+        }
         const archivedId = url.searchParams.get('download')
         if (archivedId) {
           const file = await deps.store.getAttachment(archivedId)
@@ -886,6 +1016,21 @@ export function registerRoutes(ctx: Context, deps: RouteDeps): () => void {
         sendJson(res, 200, settings)
       } catch (error) {
         sendError(res, 400, error instanceof Error ? error.message : '无法更新文件夹访问权限。')
+      }
+    },
+  }))
+
+  disposers.push(register({
+    kind: 'exact',
+    path: `${apiPrefix}/local-data`,
+    handler: async (req, res) => {
+      if (!guard(req, res)) return
+      if (req.method !== 'GET') { sendError(res, 405, 'method not allowed'); return }
+      try {
+        const [usage, sessions] = await Promise.all([deps.store.usage(), deps.sessions.list()])
+        sendJson(res, 200, { ...usage, sessions: sessions.length })
+      } catch {
+        sendError(res, 503, '无法读取 WebChat 本地存储状态。')
       }
     },
   }))
@@ -1238,25 +1383,36 @@ export function registerRoutes(ctx: Context, deps: RouteDeps): () => void {
       }
       const url = new URL(req.url ?? '/', 'http://x')
       const confirm = url.searchParams.get('confirm') === '1'
-      let bytes: Buffer
-      try {
-        bytes = await readBody(req, 64 * 1024 * 1024)
-      } catch (error) {
-        sendError(res, 413, error instanceof Error ? error.message : '归档过大')
-        return
-      }
+      let directory: string | undefined
       let parsed: Awaited<ReturnType<typeof parseArchive>>
       try {
-        parsed = await parseArchive(new Uint8Array(bytes))
-      } catch (error) {
-        sendError(res, 400, error instanceof Error ? error.message : '无法识别的归档')
-        return
+        directory = await mkdtemp(join(tmpdir(), 'webchat-import-'))
+        const path = join(directory, 'archive')
+        try {
+          await saveImportUpload(req, path)
+        } catch (error) {
+          res.shouldKeepAlive = false
+          if (error instanceof ImportUploadTooLarge) sendError(res, 413, error.message)
+          else sendError(res, 500, '未能接收完整归档，请重试。')
+          return
+        }
+        try {
+          parsed = await parseArchive(await openAsBlob(path))
+        } catch (error) {
+          sendError(res, 400, error instanceof Error ? error.message : '无法识别的归档')
+          return
+        }
+      } finally {
+        if (directory !== undefined) await rm(directory, { recursive: true, force: true })
       }
       if (!confirm) {
         const known = await deps.sessions.importFingerprints()
-        sendJson(res, 200, { ...parsed.preview, sessions: parsed.preview.sessions.map((entry) => ({
-          ...entry, duplicate: known.has(archiveFingerprint(parsed.sessions[entry.index]!)),
-        })) })
+        sendJson(res, 200, { ...parsed.preview, sessions: parsed.preview.sessions.map((entry) => {
+          const fingerprint = archiveFingerprint(parsed.sessions[entry.index]!)
+          const duplicate = known.has(fingerprint)
+          known.add(fingerprint)
+          return { ...entry, duplicate }
+        }) })
         return
       }
       const selection = url.searchParams.get('select')
@@ -1310,6 +1466,11 @@ export function registerRoutes(ctx: Context, deps: RouteDeps): () => void {
       const settings = await deps.store.getSettings({})
       const speech = dshSpeech(ctx)
       const speechReady = speech !== undefined
+      const providerId = new URL(req.url ?? '/', 'http://x').searchParams.get('provider') || undefined
+      if (providerId !== undefined && !speech?.listProviders().some((provider) => provider.id === providerId)) {
+        sendError(res, 422, 'The selected DSH speech provider is unavailable.')
+        return
+      }
       if (!settings.enableVoiceInput && !speechReady) {
         sendError(res, 403, '语音输入不可用:请在 ChatDS 设置中开启语音输入,或启用 DSH 语音输入组件。')
         return
@@ -1331,7 +1492,7 @@ export function registerRoutes(ctx: Context, deps: RouteDeps): () => void {
         // 引擎优先级:DSH 语音输入组件(本地/用户已配置的 provider)→ DeepSeek ASR。
         if (speech !== undefined) {
           try {
-            const spec = speech.resolve({ audio: new Uint8Array(bytes) })
+            const spec = speech.resolve({ audio: new Uint8Array(bytes), ...(providerId ? { providerId } : {}) })
             const transcript = await speech.transcribe(spec, signal)
             const text = typeof transcript?.text === 'string' ? transcript.text.trim() : ''
             if (text !== '') {
@@ -1341,12 +1502,8 @@ export function registerRoutes(ctx: Context, deps: RouteDeps): () => void {
             throw new Error('转写结果为空。')
           } catch (error) {
             if (signal.aborted) throw error
-            // 只有用户显式开启语音输入(接受 DeepSeek 转写费用)时才回退付费 ASR;
-            // 否则如实报告 DSH 语音组件的问题,不悄悄花钱。
-            if (!settings.enableVoiceInput) {
-              if (!res.destroyed) sendError(res, 502, `DSH 语音转写不可用:${error instanceof Error ? error.message : String(error)}。可在 ChatDS 设置中开启语音输入以改用 DeepSeek 转写。`)
-              return
-            }
+            if (!res.destroyed) sendError(res, 502, `DSH 语音转写不可用:${error instanceof Error ? error.message : String(error)}。`)
+            return
           }
         }
         const text = await deps.gateway.transcribe(new Uint8Array(bytes), signal)

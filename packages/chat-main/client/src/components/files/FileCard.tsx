@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { formatSize, getExtension } from './fileFormat.js'
 import { IconCloseFill14, IconRefreshOutline16 } from '../base/icons.js'
@@ -19,6 +19,7 @@ export const FileCard = ({
   onRetry,
   onRemove,
   onOpen,
+  preview,
 }: {
   name: string
   size: number
@@ -27,10 +28,14 @@ export const FileCard = ({
   onRetry?: () => void
   onRemove?: () => void
   onOpen?: () => void
+  preview?: string
 }) => {
   const t = useTranslate()
   const ext = getExtension(name)
-  let icon: ReactNode = <FileIcon ext={ext} />
+  const [previewError, setPreviewError] = useState<string>()
+  let icon: ReactNode = preview && previewError !== preview
+    ? <img src={preview} loading="lazy" alt="" onError={() => setPreviewError(preview)} />
+    : <FileIcon ext={ext} />
   let description = [ext, formatSize(size)].filter(Boolean).join(' ')
   if (status === 'uploading') {
     icon = <span className={styles.spinner} />

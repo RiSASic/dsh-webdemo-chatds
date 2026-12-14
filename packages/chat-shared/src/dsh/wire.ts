@@ -1,3 +1,4 @@
+import type { MessageProvenance } from './sharing.js'
 /**
  * Chat Workspace 页面 ↔ DSH Host 插件路由 的线协议(P2)。
  *
@@ -142,6 +143,9 @@ export type ChatStreamFrame =
 
 /** 会话摘要(列表)。 */
 export interface WireSessionSummary {
+  imported?: boolean
+  provenance?: MessageProvenance
+  remoteSources?: Pick<MessageProvenance, 'deviceId' | 'deviceName'>[]
   archived?: boolean
   pinned?: boolean
   id: string
@@ -154,6 +158,8 @@ export interface WireSessionSummary {
 
 /** 会话完整恢复载荷:与 demo 的 Session 形状一致,页面 store 无需第二套模型 */
 export interface WireSession {
+  provenance?: MessageProvenance
+  versionSources?: Record<string, MessageProvenance>
   versions?: Record<string, string[]>
   id: string
   title: string
@@ -234,19 +240,43 @@ export type WireHealth = {
 }
 
 /** 设置(P2-I):运行时可变默认值,存 KV 域 global;部署级默认在插件行 Config。 */
+export interface HistoryHit {
+  id: string
+  title: string
+  messageId?: string
+  excerpt: string
+  at: number
+}
+export interface ChatDSMemory {
+  id: string
+  text: string
+  category: string
+  partition: string | null
+  source?: string
+  updatedAt: number
+}
 export interface WorkspaceSettings {
+  compatTitle?: boolean
+  memoryInject?: boolean
+  memoryExtract?: boolean
+  memoryBudget?: number
   interfaceLanguage: 'browser' | 'zh-CN' | 'en-US' | 'ja-JP'
   sendShortcut: 'enter' | 'ctrl-enter'
   enableVoiceInput: boolean
   appearanceMode: 'dsh' | 'light' | 'dark' | 'system'
   /** R8.6(七):多品牌风格已退役;此字段只读兼容,旧值在 Host 加载时迁移到下列自由外观项。 */
   appearanceStyle: 'default' | 'gpt' | 'gemini' | 'claude'
+  appearanceLayout?: 'compact' | 'wide' | 'paper'
   appearanceGlass: 'off' | 'light' | 'strong'
   readingFontSize: number
   readingWidth: 'preset' | 'narrow' | 'wide'
   // ── R8.6(七)自由外观系统:全部可选,缺省 = 官方 demo 默认观感(升级无视觉跳变) ──
   /** 主题强调色(#rrggbb);缺省跟随 DSH。 */
   appearanceAccent?: string
+  sidebarTitle?: string
+  sidebarTitleSize?: number
+  sidebarTitleColor?: string
+  sidebarTitleWeight?: 400 | 500 | 600 | 700
   /** 背景不透明度(0.4-1);缺省 1。 */
   appearanceBgAlpha?: number
   /** 浮动面板(弹窗/菜单)不透明度(0.4-1);缺省 1。 */
@@ -306,6 +336,7 @@ export interface WorkspaceSettings {
   voiceAvailable?: boolean
   /** DSH 语音输入组件是否可用(提供本地/已配置的转写引擎)。 */
   dshSpeechAvailable?: boolean
+  dshSpeechProviders?: { id: string; name: string }[]
 }
 
 /** 会话级持久化偏好(P2-A:随会话保存,切换会话恢复)。 */

@@ -1,12 +1,13 @@
 # Known Limitations
 
-Kept truthful and version-stamped. Last updated: 2026-11-21 (0.9.0-rc.8).
+Kept truthful and version-stamped. Last updated: 2026-12-15 (0.13.0).
 
 ## Not verified (implemented, but no real-usage acceptance)
 
 - **Real web search billing**: the search protocol path is implemented and protocol-tested; real search with the official API was not exercised in acceptance (cost confirmation belongs to the user).
 - **Voice transcription**: depends on the DeepSeek ASR endpoint and credentials; not exercised on Linux.
 - **IME composition edge cases** and exhaustive font-size/width layout matrices.
+- **DSH 0.3.0-rc.2 live-host re-verification**: 0.13.0 passes typecheck, build and automated tests; login-expiry handling, API-key/account auth, persistence and Shadow DOM panel remount have not yet been re-accepted on a live host.
 
 ## Environment boundaries
 
@@ -20,7 +21,7 @@ Kept truthful and version-stamped. Last updated: 2026-11-21 (0.9.0-rc.8).
 
 ## Compatibility
 
-- Peer range declared for DSH `>=0.2.2-rc.3 <0.2.3-0` (verified at rc.3 on Linux and rc.5 on Windows Desktop). Higher minor/major DSH versions are expected to work but are not claimed.
+- Peer range declared for DSH `>=0.3.0-rc.2 <0.4.0-0` (0.12.6 and earlier targeted the DSH 0.2.x line). DSH 0.3.x is within the declared range; 0.4.0 and later are not claimed.
 - macOS: untested.
 - **Agent Side Chat** requires DSH Desktop; on Linux Web the component row exists but is disabled by default.
 

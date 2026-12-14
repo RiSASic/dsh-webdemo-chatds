@@ -2,11 +2,12 @@
 .bar {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   flex-wrap: wrap;
   gap: 4px;
   width: 100%;
-  padding: 3px 8px;
+  box-sizing: border-box;
+  padding: 6px 14px 0;
   background: transparent;
   color: var(--dsw-alias-label-tertiary, var(--dsw-alias-fg-tertiary, #888));
   font: inherit;
@@ -18,8 +19,10 @@
 .segment {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 2px 8px;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 2px 9px;
+  padding: 2px 5px;
   border: none;
   background: transparent;
   color: inherit;

@@ -3,19 +3,19 @@ import { Modal } from '../base/Modal.js'
 import { Button } from '../base/Button.js'
 import { showToast } from '../base/toastState.js'
 import { api } from '../../services/api.js'
-import { refreshSessions } from '../../store/workspace.js'
+import { notifySessionListChanged, refreshSessions } from '../../store/workspace.js'
 import { useTranslate } from '../../i18n/index.js'
 import styles from './ImportModal.module.css'
 
 /**
  * R8 历史导入:DeepChat v3 ZIP 归档。
- * 流程:选择文件 → Host 校验并返回预览 → 用户勾选确认 → 官方写入路径创建新会话。
+ * 流程:选择文件 → Host 校验并返回预览 → 用户勾选确认 → 写入 WebChat 专用存储。
  * 导入失败不留半条损坏会话(Host 逐会话回滚隐藏)。
  */
 
 type Preview = Awaited<ReturnType<typeof api.importPreview>>
 
-export function ImportModal({ onClose }: { onClose: () => void }) {
+export function ImportModal({ onClose }: { onClose?: () => void }) {
   const t = useTranslate()
   const fileRef = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File | null>(null)
@@ -50,6 +50,7 @@ export function ImportModal({ onClose }: { onClose: () => void }) {
       const value = await api.importConfirm(file, [...selected])
       setResult(value)
       await refreshSessions()
+      if (value.imported.length > 0) notifySessionListChanged()
       if (value.imported.length > 0) showToast(value.imported.length === 1 ? t('historyImportedOne') : t('historyImported', { count: value.imported.length }))
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
@@ -58,27 +59,27 @@ export function ImportModal({ onClose }: { onClose: () => void }) {
     }
   }
 
-  return (
-    <Modal title={t('importModalTitle')} onClose={() => { if (!busy) onClose() }} closable={!busy} footer={
-      result === null ? (
+  const actions = result === null ? (
         <>
           <Button variant="outlined" disabled={busy} onClick={() => fileRef.current?.click()}>{t('importPickArchiveFile')}</Button>
           <Button variant="outlined" disabled={busy || file === null || preview === null || selected.size === 0} onClick={() => void confirm()}>
             {t('importSelectedButton', { count: selected.size })}
           </Button>
-          <Button variant="outlined" disabled={busy} onClick={onClose}>{t('close')}</Button>
+          {onClose && <Button variant="outlined" disabled={busy} onClick={onClose}>{t('close')}</Button>}
         </>
       ) : (
-        <Button variant="outlined" onClick={onClose}>{t('importDoneButton')}</Button>
+        <Button variant="outlined" onClick={onClose ?? (() => { setResult(null); setPreview(null); setFile(null); setSelected(new Set()) })}>
+          {t('importDoneButton')}
+        </Button>
       )
-    }>
-      <div className={styles.body}>
+  const content = <div className={styles.body}>
         <input ref={fileRef} type="file" accept=".zip,.json,application/zip,application/json" hidden
           onChange={(event) => {
             const chosen = event.target.files?.[0]
             if (chosen !== undefined) void pick(chosen)
             event.target.value = ''
           }} />
+        <p className={styles.note}>{t('importStorageDestination')}</p>
         {error !== '' && <p role="alert">{error}</p>}
         {busy && <p role="status">{t('importProcessing')}</p>}
         {preview !== null && result === null && (
@@ -90,6 +91,10 @@ export function ImportModal({ onClose }: { onClose: () => void }) {
               attachments: preview.sessions.reduce((sum, item) => sum + item.attachmentCount, 0),
             })}</p>
             <p>{t('importArchiveSize', { size: Math.ceil(preview.size / 1024).toLocaleString(), count: preview.sessions.filter((entry) => entry.duplicate).length })}</p>
+            <p>{t('importMissingSummary', {
+              missing: preview.sessions.reduce((sum, item) => sum + item.missingAttachmentCount, 0),
+              unsupported: preview.sessions.reduce((sum, item) => sum + item.unsupportedFragmentCount, 0),
+            })}</p>
             <div className={styles.list}>
               {preview.sessions.map((entry) => (
                 <label key={entry.index} className={styles.row}>
@@ -125,6 +130,7 @@ export function ImportModal({ onClose }: { onClose: () => void }) {
           </>
         )}
       </div>
-    </Modal>
-  )
+  return onClose
+    ? <Modal title={t('importModalTitle')} onClose={() => { if (!busy) onClose() }} closable={!busy} footer={actions}>{content}</Modal>
+    : <>{content}<div className={styles.inlineActions}>{actions}</div></>
 }

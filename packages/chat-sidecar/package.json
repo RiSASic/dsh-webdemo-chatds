@@ -21,7 +21,8 @@
     "src"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=24.22.3",
+    "dsh": ">=0.2.2-rc.3 <0.4.0-0"
   },
   "dsh": {
     "bundle": {
@@ -45,7 +46,7 @@
     "@dsh-chat/shared": "workspace:*"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0",
+    "@deepseek-ai/cordis": ">=4.1.0 <5",
     "@deepseek-ai/schemastery": ">=3.18.5 <4"
   }
 }

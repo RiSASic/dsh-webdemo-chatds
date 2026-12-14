@@ -1,3 +1,5 @@
+import { ReasoningTranslation } from '../bridge/ReasoningTranslation.js'
+import { useChatDesign } from '../../services/chatDesign.js'
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
 import { memo, useEffect, useState, type ReactNode } from 'react'
@@ -54,48 +56,58 @@ const useTicker = (active: boolean, interval: number) => {
  * 未开启时只有工具步骤（如普通搜索的「已阅读 N 个网页」）。
  */
 export const ReplyArea = memo(function ReplyArea({
+  sessionId,
   message,
   view,
   streaming,
   hasResponse,
 }: {
+  sessionId: string
   message: AssistantMessage
   view: ReplyView
   streaming: boolean
   hasResponse: boolean
 }) {
   useTranslate()
-  const [open, setOpen] = useState(true)
+  const policy = useChatDesign((state) => state.design.reasoning)
+  const [override, setOverride] = useState<{ key: string; open: boolean }>()
+  const key = `${policy}:${streaming}`
+  const defaultOpen = policy === 'expanded' || policy === 'native' || (policy === 'completed' && streaming)
+  const open = override?.key === key ? override.open : defaultOpen
   const titleActive = streaming && !hasResponse
   useTicker(titleActive, 1000)
   if (view.steps.length === 0 && !(message.thinking && streaming)) {
     return null
   }
-  // 未记录请求开关时，按是否有思考内容显示标题。
-  const thinking = message.thinking ?? view.steps.some((step) => step.type === 'thinking')
+  // A provider may send reasoning even when the requested thinking effort was off.
+  const thinking = message.thinking || view.steps.some((step) => step.type === 'thinking')
   const title = thinking ? getAreaTitle(view, streaming, Date.now(), hasResponse) : null
   const stopped = !streaming && !hasResponse
+  // Tool steps and pre-answer text remain visible when only reasoning is collapsed.
+  const visibleSteps = open || !title ? view.steps : view.steps.filter((step) => step.type !== 'thinking')
   return (
     <div className={styles.area}>
       {title ? (
-        <div className={styles.title} onClick={() => setOpen((value) => !value)}>
+        <button type="button" className={styles.title} aria-expanded={open} onClick={() => setOverride({ key, open: !open })}>
           <span className={clsx(styles.titleIcon, stopped && styles.stoppedIcon)}>
             <IconThinkOutline16 />
           </span>
           <span className={clsx(styles.titleText, titleActive && styles.shimmer)}>{title}</span>
           {open ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 />}
-        </div>
+        </button>
       ) : null}
-      {open || !title ? (
+      {visibleSteps.length > 0 ? (
         <div className={styles.steps}>
-          {view.steps.map((step, index) => (
+          {visibleSteps.map((step, index) => (
             <StepItem
               key={stepKey(step, index)}
               step={step}
+              sessionId={sessionId}
               message={message}
               sources={view.sources}
               streaming={streaming}
-              isLast={index === view.steps.length - 1}
+              isLast={index === visibleSteps.length - 1}
+              loadingText={streaming && !hasResponse && step === view.steps.at(-1)}
             />
           ))}
         </div>
@@ -111,16 +123,20 @@ const stepKey = (step: Step, index: number) =>
 
 const StepItem = ({
   step,
+  sessionId,
   message,
   sources,
   streaming,
   isLast,
+  loadingText,
 }: {
   step: Step
+  sessionId: string
   message: AssistantMessage
   sources: Source[]
   streaming: boolean
   isLast: boolean
+  loadingText: boolean
 }) => {
   switch (step.type) {
     case 'thinking': {
@@ -129,12 +145,17 @@ const StepItem = ({
         streaming && lastBlock?.startedAt !== undefined && lastBlock.endedAt === undefined
       return (
         <ContentItem isLast={isLast} active={thinking}>
-          <Markdown
+          {streaming || sessionId.startsWith('chatws-side-') ? <Markdown
             content={step.blocks.map((block) => block.thinking).join('')}
             loading={thinking}
             cacheKey={`${message.id}-${step.key}`}
             disableLink
-          />
+          /> : step.blocks.map((block, position) => {
+            const index = message.blocks.filter((entry) => entry.type === 'thinking').indexOf(block)
+            return <ReasoningTranslation key={position} sessionId={sessionId} messageId={message.id} index={index}>
+              <Markdown content={block.thinking} loading={false} cacheKey={`${message.id}-${step.key}-${position}`} disableLink />
+            </ReasoningTranslation>
+          })}
         </ContentItem>
       )
     }
@@ -143,7 +164,7 @@ const StepItem = ({
         <ContentItem isLast={isLast} active={false}>
           <Markdown
             content={step.markdown}
-            loading={streaming && isLast}
+            loading={loadingText}
             cacheKey={`${message.id}-${step.key}`}
             disableLink={false}
             sources={sources}

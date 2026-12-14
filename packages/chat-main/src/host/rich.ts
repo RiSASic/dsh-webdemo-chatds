@@ -5,7 +5,7 @@
  * - 官方适配器(dsh-llm-deepseek)对 server_tool_use / citations_delta 是"熔断"
  *   (translate.ts:60 UNSUPPORTED_CONTENT、:87 MALFORMED_RESPONSE),因此 Rich 请求
  *   绝不进入 ctx.llm 通用通路,由本网关直连,但凭证仍走正式凭证接口
- *   (resolveDeepSeekApiKey → ctx.credentials.resolve,credential.ts:15-23),
+ *   (deepseekAuth.authorize),
  *   每次请求实时解析、不缓存,浏览器永不接触 key。
  * - 官方适配器默认 baseURL 'https://api.deepseek.com/anthropic'(config.ts:116 默认值),
  *   与官方 demo 的 ANTHROPIC_BASE_URL(`${API_ORIGIN}/anthropic/v1`)指向同一端点。
@@ -14,7 +14,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
-import { resolveDeepSeekApiKey, resolveDeepSeekAccountToken } from '@deepseek-ai/dsh-llm-deepseek'
+import type { DeepSeekAuthorization } from '@deepseek-ai/dsh-deepseek-auth'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
 import { streamMessage, ApiError } from '@dsh-chat/shared'
 import type { CreateMessageRequest, MessageStreamEvent } from '@dsh-chat/shared'
@@ -49,30 +49,20 @@ export class RichGateway {
     return { origin: this.endpoint().origin, credentialRef: this.config.apiKeyEnv }
   }
 
-  /**
-   * 解析当前可用的鉴权;未配置返回 undefined(不抛错,由调用方决定提示)。
-   * 值只存在于本方法返回值的作用域内,绝不进入日志或浏览器响应。
-   * 优先 API Key 凭证;否则回退 DSH 登录账号 token(官方 account 服务按目的地放行;
-   * Linux Web 部署常见账号登录、无独立 API Key 的形态)。
-   */
-  private async resolveAuth(): Promise<{ kind: 'api-key' | 'account'; value: string } | undefined> {
+  private async resolveAuth(url: string): Promise<DeepSeekAuthorization | undefined> {
+    const origin = new URL(url).origin
     const ref = credentialRef(this.config.apiKeyEnv) as CredentialRef
-    const key = await resolveDeepSeekApiKey(this.ctx, ref)
-    if (key !== undefined) return { kind: 'api-key', value: key }
-    const token = await resolveDeepSeekAccountToken(this.ctx, this.endpoint().origin)
-    if (token !== undefined) return { kind: 'account', value: token }
-    return undefined
-  }
-
-  /** 兼容读取:纯 key 值(语音转写 Bearer 等既有形态)。 */
-  private async resolveKey(): Promise<string | undefined> {
-    return (await this.resolveAuth())?.value
+    return this.ctx.get('deepseekAuth')?.authorize({
+      consumer: 'dsh-webdemo-chatds', accepts: ['api-key', 'account'], billing: 'auto',
+      destination: { url }, connections: { 'api-key': { baseURL: origin, reference: ref } },
+      apiKeyHeaders: ['x-api-key'],
+    })
   }
 
   /** Rich 通路就绪状态(凭证已配置且端点可解析)。 */
   async readiness(): Promise<{ ready: boolean; reason?: string }> {
-    const key = await this.resolveKey()
-    if (key === undefined) {
+    const auth = await this.resolveAuth(`${this.endpoint().origin}/anthropic/v1/messages`)
+    if (auth === undefined) {
       return { ready: false, reason: `credential ${this.config.apiKeyEnv} is not configured and no signed-in DeepSeek account is available; set an API key on the DSH Models page, in $DSH_HOME/.credentials.yaml, or sign in to your DeepSeek account` }
     }
     return { ready: true }
@@ -85,26 +75,22 @@ export class RichGateway {
     body: CreateMessageRequest,
     signal: AbortSignal,
   ): AsyncGenerator<MessageStreamEvent, void, unknown> {
-    const auth = await this.resolveAuth()
+    const url = `${this.endpoint().origin}/anthropic/v1/messages`
+    const auth = await this.resolveAuth(url)
     if (auth === undefined) {
       throw new ApiError('http', `credential ${this.config.apiKeyEnv} is not configured and no signed-in DeepSeek account is available`, 401)
     }
-    const endpoint = this.endpoint()
-    // 账号 token 走 DSH 账号头(dsh-llm-deepseek-account 同源);API Key 维持 x-api-key。
-    yield* streamMessage(auth.value, endpoint.origin, body, signal,
-      auth.kind === 'account' ? { 'x-dsh-auth-token': auth.value } : undefined)
+    yield* streamMessage('', new URL(url).origin, body, signal, auth.headers)
   }
 
   async transcribe(wav: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<string> {
-    const auth = await this.resolveAuth()
+    const url = `${this.endpoint().origin}/v1/tools/asr`
+    const auth = await this.resolveAuth(url)
     if (!auth) throw new Error('请先在 DSH 中配置 DeepSeek 凭证或登录 DeepSeek 账号。')
     const data = new FormData()
     data.append('file', new Blob([wav], { type: 'audio/wav' }), 'recording.wav')
-    const headers = auth.kind === 'account'
-      ? { 'x-dsh-auth-token': auth.value }
-      : { Authorization: `Bearer ${auth.value}` }
-    const result = await fetch(`${this.endpoint().origin}/v1/tools/asr`, {
-      method: 'POST', headers, body: data, signal, redirect: 'error',
+    const result = await fetch(url, {
+      method: 'POST', headers: auth.headers, body: data, signal, redirect: 'error',
     })
     if (!result.ok) throw new Error(`DeepSeek 语音转写失败（${result.status}）。`)
     const response = await result.json() as { text?: unknown }
@@ -121,22 +107,21 @@ export class RichGateway {
     record: { name: string; bytes: () => Uint8Array },
     signal: AbortSignal,
   ): Promise<{ id: string }> {
-    const auth = await this.resolveAuth()
+    const url = `${this.endpoint().origin}/anthropic/v1/files`
+    const auth = await this.resolveAuth(url)
     if (auth === undefined) {
       throw new ApiError('http', `credential ${this.config.apiKeyEnv} is not configured and no signed-in DeepSeek account is available`, 401)
     }
-    const endpoint = this.endpoint()
     const isImage = /\.(png|jpe?g|webp|gif)$/i.test(record.name)
     const form = new FormData()
     if (!isImage) form.append('purpose', 'rich_layout_recognition')
     form.append('file', new Blob([record.bytes()] as unknown as ConstructorParameters<typeof Blob>[0], { type: 'application/octet-stream' }), record.name)
     let response: Response
     try {
-      response = await fetch(`${endpoint.origin}/anthropic/v1/files`, {
+      response = await fetch(url, {
         method: 'POST',
         headers: {
-          // 账号 token 走 DSH 账号头;API Key 维持 x-api-key(demo 同款)。
-          ...(auth.kind === 'account' ? { 'x-dsh-auth-token': auth.value } : { 'x-api-key': auth.value }),
+          ...auth.headers,
           'anthropic-beta': 'files-api-2025-04-14',
         },
         body: form,

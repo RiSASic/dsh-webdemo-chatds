@@ -1,0 +1,56 @@
+{
+  "type": "stack",
+  "title": "ChatDS Workspace",
+  "children": [
+    {
+      "type": "callout",
+      "tone": "info",
+      "text": "WebChat for DeepSeek Harness — Main chat surface, Agent Side Chat and optional encrypted Data Sharing."
+    },
+    {
+      "type": "keyValue",
+      "items": [
+        {
+          "label": "Route",
+          "value": "/chat-workspace"
+        },
+        {
+          "label": "Sidecar",
+          "value": "/chat-workspace-sidecar"
+        },
+        {
+          "label": "Protocol",
+          "value": "dsh-go v1"
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "items": [
+        {
+          "title": "Main Chat Workspace",
+          "subtitle": "Rich DeepSeek streaming, reasoning toggle, web search, LaTeX copy and batch message actions.",
+          "icon": "chat",
+          "tone": "good"
+        },
+        {
+          "title": "Agent Side Chat",
+          "subtitle": "Optional sidecar workspace attached to active agent execution context.",
+          "icon": "agent",
+          "tone": "info"
+        },
+        {
+          "title": "Encrypted Data Sharing",
+          "subtitle": "Optional LAN / WebDAV sync using Ed25519 identity and ephemeral X25519 keys.",
+          "icon": "share",
+          "tone": "muted"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "tone": "muted",
+      "text": "Open the DSH web interface at /chat-workspace to use the full ChatDS workspace and settings center."
+    }
+  ]
+}

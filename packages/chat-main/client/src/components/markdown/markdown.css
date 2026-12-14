@@ -223,6 +223,20 @@
   }
 }
 
+.ds-markdown .ds-copy-formula {
+  cursor: copy;
+  scroll-margin-block-end: 8rem;
+}
+
+.ds-markdown .ds-copy-formula:not(.katex-display) {
+  display: inline-block;
+}
+
+.ds-markdown .ds-copy-formula:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
 .ds-markdown-math.katex-display {
   display: block;
   text-align: center;

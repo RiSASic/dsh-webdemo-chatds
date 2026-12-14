@@ -1,10 +1,7 @@
 /**
  * R8.6(七):自由外观系统——单一默认布局 + 用户可调外观变量。
  *
- * R8.5 的四套品牌布局(GPT/Gemini/Claude)已退役:旧的 appearanceStyle 值由 Host
- * 迁移到自由外观设置(见 store.ts migrateAppearance),不再维护多套结构选择器。
- * 官方 DeepSeek Demo 布局是唯一基准;本文件只消费 theme.ts 按设置写入的 CSS 变量,
- * 变量缺省时不写入任何规则 = 官方 demo 默认观感。
+ * 默认使用 WebChat 原有布局。经典预设可选，继续使用同一套聊天组件和设置。
  *
  * 变量契约(theme.ts 写入,均可缺省):
  * - --chat-accent                强调色(各组件经 var(--chat-accent, var(--dsw-alias-brand-primary,…)) 消费)
@@ -20,6 +17,60 @@
 /* ─────────────────────────── 阅读宽度(沿用) ─────────────────────────── */
 body[data-chat-width="narrow"] { --message-list-max-width: 720px; }
 body[data-chat-width="wide"] { --message-list-max-width: 1040px; }
+
+/* 经典 ChatDS 布局。明确选择较窄或较宽时，仍由阅读宽度控件决定列宽。 */
+body[data-chat-layout="compact"][data-chat-width="preset"] { --message-list-max-width: 860px; }
+body[data-chat-layout="wide"][data-chat-width="preset"] { --message-list-max-width: 920px; }
+body[data-chat-layout="paper"][data-chat-width="preset"] { --message-list-max-width: 752px; }
+body[data-chat-layout="compact"] {
+  --dsw-specific-sidebar-fill: #f4f6f5;
+  --dsw-specific-bubble: #e7efeb;
+}
+body.dark[data-chat-layout="compact"] {
+  --dsw-specific-sidebar-fill: #202523;
+  --dsw-specific-bubble: #2c3632;
+}
+body[data-chat-layout="compact"] [data-webchat-appname] { display: none; }
+body[data-chat-layout="compact"] [data-webchat-newchat] { justify-content: center; }
+body[data-chat-layout="compact"] [data-webchat-composer] { box-shadow: none; }
+body[data-chat-layout="compact"] [data-webchat-composer-bar] { min-height: 40px; }
+
+body[data-chat-layout="wide"] {
+  --dsw-specific-sidebar-fill: #eff1fc;
+  --dsw-specific-bubble: #e9edfd;
+}
+body.dark[data-chat-layout="wide"] {
+  --dsw-specific-sidebar-fill: #202333;
+  --dsw-specific-bubble: #2f3650;
+}
+body[data-chat-layout="wide"] [data-webchat-greeting] {
+  font-size: clamp(28px, 5vw, 44px);
+  letter-spacing: .01em;
+  background: linear-gradient(120deg, var(--dsw-alias-label-primary) 40%, var(--chat-accent, #6a72d8) 90%);
+  background-clip: text;
+  color: transparent;
+}
+
+body[data-chat-layout="paper"] {
+  --chat-reading-family: Georgia, "Microsoft YaHei", serif;
+  --dsw-alias-bg-base: #faf7f2;
+  --dsw-specific-input-major: #fffcf7;
+  --dsw-specific-sidebar-fill: #f1ebe1;
+  --dsw-specific-bubble: #eee4d5;
+}
+body.dark[data-chat-layout="paper"] {
+  --dsw-alias-bg-base: #272420;
+  --dsw-specific-input-major: #302b25;
+  --dsw-specific-sidebar-fill: #211e1a;
+  --dsw-specific-bubble: #3b332a;
+}
+body[data-chat-layout="paper"] :is([data-webchat-header], [data-webchat-greeting], [data-chat-role="assistant"]) {
+  font-family: var(--chat-reading-family);
+}
+body[data-chat-layout="paper"] [data-webchat-composer] {
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-label-secondary) 26%, transparent);
+  box-shadow: none;
+}
 
 /* ─────────────────────────── 圆角 ─────────────────────────── */
 body[data-chat-radius] {
@@ -80,7 +131,7 @@ body[data-chat-density="relaxed"] [data-webchat-column] > * {
   body[data-chat-glass="strong"] [data-webchat-session="full"] [data-webchat-composer],
   body[data-chat-glass="light"] [data-webchat-welcome] [data-webchat-composer],
   body[data-chat-glass="strong"] [data-webchat-welcome] [data-webchat-composer] {
-    background: color-mix(in srgb, var(--dsw-specific-input-major, Canvas) var(--chat-glass-opacity, 80%), transparent);
+    background: color-mix(in srgb, var(--chatds-composer-color, var(--dsw-specific-input-major, Canvas)) var(--chatds-composer-alpha, var(--chat-glass-opacity, 80%)), transparent);
     backdrop-filter: var(--chat-glass-blur, none);
     -webkit-backdrop-filter: var(--chat-glass-blur, none);
   }

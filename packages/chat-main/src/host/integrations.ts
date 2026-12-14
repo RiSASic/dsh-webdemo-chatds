@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { describeNativeCapabilities } from './native-capabilities.js'
 import { contextProjectionAvailable, costMeterAvailable } from './bridges.js'
 
 type Localized = string | Record<string, string>
@@ -8,7 +9,7 @@ interface Manager {
     name: string; enabled: boolean; availability: string; error?: unknown; meta?: Meta
     rows: { entryId?: string; rowId: string; moduleName: string; meta?: Meta }[]
   }[]>
-  listPlugins(): Promise<{ entryId: string; enabled: boolean; fiberPhase: string | null; meta?: Meta }[]>
+  listPlugins(): Promise<{ entryId: string; moduleName: string; patchId?: string; enabled: boolean; fiberPhase: string | null; meta?: Meta }[]>
 }
 
 const chinese = (value?: Localized) => {
@@ -25,6 +26,7 @@ export async function pluginIntegrations(ctx: Context) {
       description: '在 WebChat 中聊天和检索授权文件夹。',
       rows: {
         'chatds-main': { title: '本地文件检索', description: '按会话授权搜索和读取片段。', kind: 'local' },
+        'chatds-sharing': { title: '数据共享', description: '在配对设备之间加密共享所选聊天。', kind: 'passive' },
         'chatds-sidecar': { title: 'Agent 侧聊', description: '提供独立的侧聊界面，无需模型工具授权。', kind: 'passive' },
       },
     },
@@ -48,6 +50,8 @@ export async function pluginIntegrations(ctx: Context) {
   const live = new Map(entries.filter((entry) => entry.enabled && entry.fiberPhase === 'active').map((entry) => [entry.entryId, entry]))
   return {
     managementAvailable: true,
+    native: describeNativeCapabilities(bundles, entries),
+    contextAvailable: contextProjectionAvailable(ctx),
     bundles: bundles.flatMap((bundle) => {
       const integration = (registry as Record<string, typeof registry[keyof typeof registry]>)[bundle.name]
       if (!integration || !bundle.enabled || bundle.availability === 'missing' || bundle.error) return []

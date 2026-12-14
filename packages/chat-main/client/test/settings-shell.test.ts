@@ -37,7 +37,7 @@ if (abortSignalCtor && typeof abortSignalCtor.timeout !== 'function') {
   abortSignalCtor.timeout = () => undefined
 }
 
-const SESSION_ID = 'chatws-123e4567-e89b-42d3-a456-426614174000'
+const SESSION_ID = 'chatws-local-123e4567-e89b-42d3-a456-426614174000'
 
 type FetchCall = { url: string; method: string; body: unknown }
 type RouteHandler = (call: FetchCall) => unknown
@@ -113,10 +113,12 @@ async function makeHarness(): Promise<Harness> {
   routes.set('/api/prompts', () => ({ templates: [{ id: 't1', name: '模板', category: '通用', summary: '', body: '正文', tags: [] }] }))
   routes.set('/api/cost/today', () => ({ available: true, budgetMerged: { cap: 0.5, used: 0.01 }, budget: { cap: 0.5 } }))
   routes.set('/api/file-access', () => ({ dirs: [] }))
+  routes.set('/api/partitions', () => ({ partitions: [] }))
   routes.set('/api/sessions/', (call) => {
     if (call.method === 'PUT') return { ok: true }
     return { supported: [{ name: 'chatds_search_files', enabled: true }, { name: 'chatds_read_files', enabled: false }] }
   })
+  routes.set('/api/sessions', () => ({ sessions: [] }))
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
   ;(globalThis as unknown as { fetch: unknown }).fetch = (async (url: unknown, init?: { method?: string; body?: string }) => {
     const call: FetchCall = { url: String(url), method: (init?.method ?? 'GET').toUpperCase(), body: init?.body ? JSON.parse(init.body) : null }
@@ -150,7 +152,15 @@ async function makeHarness(): Promise<Harness> {
     container,
     fetchCalls,
     setRoute: (prefix, handler) => routes.set(prefix, handler),
-    clickNav: async (label) => { await act(async () => { findButton(harness, label).click() }) },
+    clickNav: async (label) => {
+      const category: Record<string, string> = {
+        '插件与工具': '高级', '本地文件访问': '高级', '原生能力': '高级', '用量与费用': '高级',
+        '数据共享': '记忆与数据', '长期记忆': '记忆与数据', '主题、字体与窗口': '外观',
+        '提示词': '对话与模型', '模型与接口': '对话与模型', '位置与隐私': '对话与模型',
+      }
+      await act(async () => { findButton(harness, category[label] ?? label).click() })
+      if (category[label]) await act(async () => { findButton(harness, label).click() })
+    },
     clickButton: async (label) => { await act(async () => { findButton(harness, label).click() }) },
     announceSession: async () => {
       await act(async () => {
@@ -179,6 +189,26 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
+const enabledSharing = {
+  enabled: true,
+  device: { id: '11111111-1111-4111-8111-111111111111', name: 'Windows', invite: 'invite', fingerprint: 'aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa', code: 'AAAA-BBBB' },
+  peers: [{ id: '22222222-2222-4222-8222-222222222222', name: 'ritacuk-X99', fingerprint: 'bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb', code: 'CCCC-DDDD', reachable: true, discovered: 'http://10.0.0.2:46830' }],
+  lan: true, lanPort: 46830, lanAddresses: ['10.0.0.1'],
+  discovery: { mechanism: 'mdns+multicast', published: true, browsing: true, devices: 1 },
+  devices: [{ id: '22222222-2222-4222-8222-222222222222', name: 'ritacuk-X99', code: 'CCCC-DDDD', address: '10.0.0.2', port: 46830, endpoint: 'http://10.0.0.2:46830', paired: true }],
+  interfaces: [{ name: 'eth0', address: '10.0.0.1', family: 'IPv4', scope: 'private', prefix: 24, eligible: true }],
+  interfaceSelection: [],
+  lanDetails: { port: 46830, addresses: ['10.0.0.1'], loopbackOnly: false,
+    interfaces: [{ name: 'eth0', address: '10.0.0.1', family: 'IPv4', scope: 'private', prefix: 24, eligible: true }],
+    candidates: [{ name: 'eth0', address: '10.0.0.1', family: 'IPv4', scope: 'private', prefix: 24, eligible: true },
+      { name: 'vEthernet', address: '172.18.0.1', family: 'IPv4', scope: 'private', prefix: 16, eligible: false, reason: 'virtual-adapter' }],
+    discovery: { mechanism: 'mdns+multicast', published: true, browsing: true, devices: 1 }, platform: 'linux' },
+  firewall: { supported: true, elevated: false, profile: 'Private', rulePresent: false,
+    hint: 'Windows blocked the inbound connection.', command: 'New-NetFirewallRule -DisplayName [0m"ChatDS"' },
+  pairingCode: 'AAAA-BBBB', prekeys: { available: 32, consumed: 4 },
+  policies: [], exclusions: [], pending: 0, running: false,
+}
+
 describe('R8.6 P0:ChatDS 设置区(真实 client.js + React 渲染)', () => {
   it('挂载后默认渲染常规页,无错误降级框', async () => {
     const h = await makeHarness()
@@ -187,13 +217,79 @@ describe('R8.6 P0:ChatDS 设置区(真实 client.js + React 渲染)', () => {
     await h.unmountAll()
   })
 
-  it('八个设置页逐一点开:每页都渲染内容且不出现错误边界降级(R8.5 崩溃回归)', async () => {
+  it('设置页逐一点开:每页都渲染内容且不出现错误边界降级(R8.5 崩溃回归)', async () => {
     const h = await makeHarness()
-    for (const label of ['模型', '提示词', '用量与费用', '插件与工具', '文件', '数据管理', '外观', '常规']) {
+    expect(h.container.querySelectorAll('nav[aria-label="ChatDS 设置"] > button')).toHaveLength(5)
+    for (const label of ['常规', '外观', '对话与模型', '记忆与数据', '高级']) {
       await h.clickNav(label)
       expect(h.container.querySelector('.chatds-settings-errorbox'), `页面「${label}」出现错误降级框`).toBeNull()
       expect(h.text().length, `页面「${label}」渲染为空`).toBeGreaterThan(0)
     }
+    await h.unmountAll()
+  })
+
+  it('外观页保存侧边栏标题、字号、颜色和字重，并支持单独恢复默认', async () => {
+    const h = await makeHarness()
+    await h.clickNav('外观')
+    expect(h.container.querySelector('iframe[title="聊天界面设计"]')?.getAttribute('src')).toBe('/chat-workspace?settings=appearance')
+    expect(h.text()).not.toContain('打开实时设计器')
+    await h.clickNav('主题、字体与窗口')
+    const input = (label: string) => h.container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+    const title = input('侧边栏标题')
+    await act(async () => {
+      title.focus()
+      title.value = '  我的聊天  '
+      title.blur()
+    })
+    for (const [label, value] of [['标题字号', '28'], ['标题颜色', '#ab1245']]) {
+      await act(async () => {
+        const field = input(label)
+        field.value = value
+        field.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+    }
+    await act(async () => {
+      const weight = h.container.querySelector<HTMLSelectElement>('select[aria-label="标题字重"]')!
+      weight.value = '700'
+      weight.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await h.clickButton('恢复默认标题')
+    expect(h.fetchCalls.filter((call) => call.method === 'PUT').map((call) => call.body)).toEqual([
+      { sidebarTitle: '我的聊天' },
+      { sidebarTitleSize: 28 },
+      { sidebarTitleColor: '#ab1245' },
+      { sidebarTitleWeight: 700 },
+      { sidebarTitle: null, sidebarTitleSize: null, sidebarTitleColor: null, sidebarTitleWeight: null },
+    ])
+    await h.unmountAll()
+  })
+
+  it('提示词仍有独立的可见入口，切换分组前输入的正文会保存', async () => {
+    const h = await makeHarness()
+    h.setRoute('/api/prompts', () => ({ templates: [] }))
+    await h.clickNav('提示词')
+    expect(h.text()).toContain('全局附加提示词')
+    expect(h.text()).toContain('新建模板')
+    expect(h.container.querySelector('nav[aria-label="提示词分类"] > button[aria-pressed="true"]')?.textContent).toBe('全局提示词')
+    const textarea = h.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="提示词正文"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(textarea, '保留这段提示词')
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await h.clickNav('模型与接口')
+    expect(h.fetchCalls).toContainEqual(expect.objectContaining({
+      method: 'PUT', body: { globalPromptText: '保留这段提示词' },
+    }))
+    await h.unmountAll()
+  })
+
+  it('经典布局预设只保存布局字段', async () => {
+    const h = await makeHarness()
+    await h.clickNav('主题、字体与窗口')
+    await h.clickButton('暖纸')
+    expect(h.fetchCalls).toContainEqual(expect.objectContaining({ method: 'PUT', body: {
+      appearanceLayout: 'paper', appearanceAccent: '#a9624b', appearanceDensity: 'relaxed', readingWidth: 'preset', appearanceLineHeight: 1.8, appearanceRadius: 14,
+    } }))
     await h.unmountAll()
   })
 
@@ -276,4 +372,48 @@ describe('R8.6 P0:ChatDS 设置区(真实 client.js + React 渲染)', () => {
     expect(h.text()).toContain('聊天界面语言')
     await h.unmountAll()
   })
+  it('数据共享启用态:渲染设备密码和网络诊断，并隐藏旧配对信息', async () => {
+    const h = await makeHarness()
+    const discovery = { mechanism: 'mdns+multicast', published: true, browsing: true, devices: 1 }
+    const interfaces = [{ name: 'eth0', address: '10.0.0.1', family: 'IPv4', scope: 'private', prefix: 24, eligible: true }]
+    h.setRoute('/api/sharing', (call) => call.method === 'POST' ? enabledSharing : enabledSharing)
+    await h.clickNav('数据共享')
+    expect(h.container.querySelectorAll('nav[aria-label="数据共享设置"] > button')).toHaveLength(6)
+    await h.clickButton('高级设置')
+    expect(h.container.querySelector('.chatds-share-section:not([hidden]) h2')?.textContent).toBe('高级设置')
+    expect(h.container.querySelector('.chatds-settings-errorbox')).toBeNull()
+    expect(h.text()).toContain('加入已有设备')
+    expect(h.text()).toContain('局域网网卡选择')
+    expect(h.text()).toContain('Windows 防火墙与入站连接')
+    expect(h.text()).not.toContain('可用预密钥 32 枚')
+    expect(h.text()).not.toContain('AAAA-BBBB')
+    expect(h.text()).toContain('ritacuk-X99')
+    await h.unmountAll()
+  })
+
+
+  it('shows general data controls in their own view and lets users recheck a failed LAN listener', async () => {
+    const h = await makeHarness()
+    h.setRoute('/api/local-data', () => ({ sessions: 3, logBytes: 1024, attachmentBytes: 2048 }))
+    expect(h.container.querySelector('.chatds-settings-group:not([hidden]) h2')?.textContent).toBe('基本偏好')
+    await h.clickNav('记忆与数据')
+    expect(h.text()).toContain('3 个会话')
+    h.setRoute('/api/sharing', () => ({ ...enabledSharing, lanEnabled: true, lan: false, lanState: 'unavailable' }))
+    await h.clickNav('常规')
+    await h.clickNav('数据共享')
+    expect(h.container.querySelector('.chatds-share-section:not([hidden]) h2')?.textContent).toBe('概览')
+    expect(h.container.querySelector('.chatds-share-section:not([hidden])')?.textContent).toContain('局域网同步暂不可用')
+    const recheck = Array.from(h.container.querySelectorAll<HTMLButtonElement>('.chatds-share-section:not([hidden]) button'))
+      .find((button) => button.textContent === '重新检测网络')!
+    await act(async () => recheck.click())
+    expect(h.fetchCalls.some(({ body }) => (body as { action?: string } | null)?.action === 'lan-recheck')).toBe(true)
+    const channels = Array.from(h.container.querySelectorAll<HTMLButtonElement>('.chatds-share nav button'))
+      .find((button) => button.textContent === '同步通道')!
+    await act(async () => channels.click())
+    const toggle = h.container.querySelector('[role="switch"][aria-label="允许局域网设备连接本机"]')
+    expect(toggle?.getAttribute('aria-checked')).toBe('true')
+    expect(toggle?.textContent).toContain('开启')
+    await h.unmountAll()
+  })
+
 })

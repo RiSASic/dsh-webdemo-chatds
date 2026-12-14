@@ -14,7 +14,7 @@ function fixture(id = 'chatws-side-writer') {
   }
   const session = {
     id, header: { createdAt: 1 }, inheritedEventCount: 0,
-    snapshotEvents: (offset: number) => events.slice(offset),
+    readEvents: async (offset: number) => events.slice(offset),
   } as unknown as Session
   const flush = vi.fn(async () => {
     for (const event of buffer.splice(0)) {
@@ -26,9 +26,9 @@ function fixture(id = 'chatws-side-writer') {
   const enter = vi.fn(() => vi.fn())
   const ctx = {
     sessions: {
-      prepare: (_id: string, options?: { seed: typeof events }) => {
-        if (options) {
-          events.push(...options.seed, { seq: options.seed.length, type: 'session/end-seed', time: 2 })
+      prepare: (data: { seq: number }, options: { mode: string }) => {
+        if (options.mode === 'restore') {
+          events.push(...stored, { seq: data.seq, type: 'session/end-seed', time: 2 })
         }
         return session
       },

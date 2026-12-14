@@ -77,7 +77,7 @@ You can also download the `.tgz` package from [GitHub Releases](https://github.c
 
 - **Cost**: WebChat does not include free model quota; actual cost depends on your chosen model and provider.
 - **Privacy**: Model credentials stay in the DSH Host. Local folder retrieval is strictly opt-in, read-only, and revocable.
-- **Requirements**: [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Building from source requires Node.js **22+** and `pnpm`.
+- **Requirements**: [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) **0.3.0-rc.2 or newer (below 0.4.0)**. For DSH 0.2.x, use WebChat 0.12.6 or earlier. Building from source requires Node.js **24.22.3+** and `pnpm`.
 
 ---
 

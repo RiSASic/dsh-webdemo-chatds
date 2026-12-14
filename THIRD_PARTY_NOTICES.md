@@ -49,3 +49,5 @@ The React client bundles the following open-source libraries; all are distribute
 ## Fonts
 
 KaTeX fonts under `client-dist/assets/media/` are distributed as part of KaTeX; the font files are licensed under the SIL Open Font License 1.1 (copyright © KaTeX contributors). The KaTeX code itself is MIT.
+
+Chat Demo v0.1.3 location labels in `packages/chat-main/client/src/services/locationData.ts` are © 2026 DeepSeek, under the Chat Demo MIT license identified above.

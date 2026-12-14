@@ -202,6 +202,10 @@ export function wireAttachment(record: AttachmentRecord): WireAttachment {
   }
 }
 
+export function isPreviewableAttachment(mimeType: string): boolean {
+  return ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mimeType)
+}
+
 function mimeTypeOf(name: string): string {
   const ext = extLower(name)
   const map: Record<string, string> = {

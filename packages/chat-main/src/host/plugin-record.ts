@@ -26,7 +26,8 @@
  * 类型字符串须符合 plugin 记录语法:"plugin:" + 小写斜杠分段(可用 -._)。
  */
 
-import { appendPluginRecord, SessionLogOffset, type PluginRecordMap, type Session } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import { SessionLogOffset, type PluginRecordMap, type Session } from '@deepseek-ai/dsh-session'
 
 /** Session 实例上被公开声明之外、但实现上可调用的日志写入原语。 */
 type SessionCommitSurface = {
@@ -80,8 +81,7 @@ export function writePluginRecord(session: Session, type: string, data: unknown)
   }
   const entry = surface.publicationEntry()
   const snapshot = snapshotPluginData(type, data)
-  const events = session.snapshotEvents(SessionLogOffset(0))
-  const previous = events.at(-1)
+  const previous = surface.seq > 0 ? session.snapshotEvents(SessionLogOffset(surface.seq - 1)).at(-1) : undefined
   const seq = previous ? Number(previous.seq) + 1 : 0
   if (surface.seq !== seq) throw new Error('ChatDS Session sequence contract does not match the installed runtime')
   try {

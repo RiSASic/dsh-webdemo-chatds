@@ -1,3 +1,4 @@
+import { copyLatex } from '../../services/markdown/formula-clipboard.js'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { ensureKatex, type Katex } from '../../services/markdown/katex.js'
 import { showToast } from '../base/toastState.js'
@@ -16,13 +17,8 @@ type MathHtmlResult = {
 
 const noop = () => {}
 
-const copyFormula = async (value: string) => {
-  try {
-    await navigator.clipboard.writeText(value)
-    showToast(translate('mathCopiedToast'))
-  } catch {
-    showToast(translate('mathClipboardUnavailableToast'))
-  }
+const copyFormula = async (value: string, display: boolean) => {
+  showToast(translate(await copyLatex(value, display) ? 'mathCopiedToast' : 'mathClipboardUnavailableToast'))
 }
 
 /** KaTeX 渲染公式；出错时保留上次成功的结果（流式中公式未写完），没有则展示原文 */
@@ -65,11 +61,11 @@ export const MathBlock = memo(function MathBlock({ value }: { value: string }) {
   }
   return (
     <span className="katex-display ds-markdown-math ds-copy-formula" role="button" tabIndex={0}
-      aria-label={t('mathCopyLaTeX')} title={t('mathCopyLaTeX')} onClick={() => void copyFormula(value)}
+      aria-label={t('mathCopyLaTeX')} title={t('mathCopyLaTeX')} onClick={() => void copyFormula(value, true)}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
-          void copyFormula(value)
+          void copyFormula(value, true)
         }
       }}>
       <span className="katex" dangerouslySetInnerHTML={{ __html: html }}></span>
@@ -84,10 +80,10 @@ export const InlineMath = memo(function InlineMath({ value }: { value: string })
     return html
   }
   return <span className="katex ds-copy-formula" role="button" tabIndex={0} aria-label={t('mathCopyLaTeX')} title={t('mathCopyLaTeX')}
-    onClick={() => void copyFormula(value)} onKeyDown={(event) => {
+    onClick={() => void copyFormula(value, false)} onKeyDown={(event) => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault()
-        void copyFormula(value)
+        void copyFormula(value, false)
       }
     }} dangerouslySetInnerHTML={{ __html: html }} />
 })

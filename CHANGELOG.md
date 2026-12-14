@@ -2,6 +2,98 @@
 
 All notable changes to this project are documented here. Versions follow semver; pre-release versions use `-rc.N` and were published under the `next` npm dist-tag; stable-line releases publish as `latest`.
 
+## 0.13.0 (2026-12-15)
+
+- Adapt to DeepSeek Harness 0.3.0-rc.2: raise peer/runtime requirements to DSH `>=0.3.0-rc.2 <0.4.0-0` and Node `>=24.22.3`; remove the immediate client-load declaration.
+- Authorize Rich message, attachment and voice requests through `deepseekAuth.authorize` with the actual request URL and pass through the returned headers. Host routes use `connection.admit` and keep the owner check; unauthenticated API calls return 401 JSON, and page requests return a 401 HTML page with a manual login link.
+- Migrate forks and plugin-record export to `ArraySessionData` / `Session.fromData` / `sessions.prepare(data, { mode })` and asynchronous read events. The host client keeps an iframe reference and no longer prompts for a refresh when a navigation slot cannot be observed.
+
+## 0.12.6 (2026-12-10)
+
+- Add the `dshGo` protocol v1 manifest, a native static overview view and the `open-chatds` composer action for dsh-go hosts.
+
+## 0.12.5 (2026-11-24)
+
+- Improve incremental streaming display, including collapsed reasoning and long server batches.
+- Move usage and budget into the composer; show attachments above the text with image preview, horizontal scrolling and duplicate-name numbering; add "paste as plain text" to the chat menu.
+- Unify appearance settings; expose location, voice, memory, history search and import/export directly in settings.
+- Separate the runtime status of DSH-native plugins from the capabilities available to WebChat.
+
+## 0.12.4 (2026-11-24)
+
+- Restore the three-level settings navigation and the six sharing categories. Global prompts and the template library have separate entries; unsaved text is preserved when switching pages.
+- Embed the live designer in Appearance, restore classic layout presets and the custom location in the region picker.
+- Re-check existing features against 0.12.1 and 0.12.2-rc.1; verify session upgrade, rollback and re-upgrade.
+
+## 0.12.3 (2026-11-24)
+
+- Copy formulas as original LaTeX, with both dollar delimiters for display math.
+- Consolidate settings into General, Appearance, Conversation & Models, Memory & Data, and Advanced. Location uses a searchable picker.
+- Add multi-select from the session menu for batch copy, Markdown export, deletion and enabled device sharing.
+- Collapsing hides only reasoning steps; tool status and received answers remain visible. Use the message-toolbar style for translation entries.
+
+## 0.12.2-rc.1 (2026-11-24)
+
+- Expand independent WebChat sessions and call DSH Translator per segment. Show the free service before sending; cache successful translations locally.
+- Add ChatDS history body search with sections and date filters, plus optional generic-model title updates.
+- Add ChatDS local memory management, sections, global memory, export, limited recall and optional refinement.
+- Existing WebChat sessions and storage are preserved; upgrades need no history migration.
+
+## 0.12.1 (2026-11-24)
+
+- Data sharing supports per-device sync passwords. Join verification uses OPAQUE; existing chats keep device-independent identity and forward-secret channels.
+- Changing the password pauses pending devices from new sharing until re-verified; removing a device only narrows the recipient scope.
+- The LAN toggle manages both the ChatDS listener and the Windows private-network inbound rule. Components can be enabled/disabled independently.
+- Reorganize device, encryption & recovery, and network settings. Routine action feedback moves to the bottom of the page.
+
+## 0.12.0-rc.2 (2026-11-24)
+
+- Separate WebChat message persistence from native DSH history, with isolated ZIP and JSON import and continued read access to existing history.
+- Stabilize pin and archive interactions, including concurrent windows, and reorganize WebChat and sharing settings.
+- Recover LAN bindings after network changes and expose scoped Windows firewall controls.
+- Add Beta Baidu Netdisk device authorization and encrypted application-folder sync.
+
+## 0.12.0-rc.1 (2026-11-23)
+
+Data Sharing security and LAN release candidate. Published under the npm `next` dist-tag, never `latest`.
+
+### Forward secrecy (breaking wire change)
+
+- Replace the static X25519 pairing key that encrypted every message with a v2 identity: Ed25519 authenticates the device; X25519 is only key-agreement material. The long-term key is no longer a content-encryption key.
+- LAN sessions perform a fresh ephemeral X25519 exchange, sign the full transcript with both identities, and derive independent directional AES-256-GCM keys with HKDF-SHA-256. Session keys are memory-only and wiped; sequence numbers and fresh nonces reject replay.
+- WebDAV objects use one-time X25519 prekeys, a fresh ephemeral key and a random per-message key. The signed prekey bundle is published by each device; create-only claims prevent concurrent reuse; the used prekey private half is deleted after receipt. Historical objects stay unreadable after the current device key is exported.
+- Migrate the unpublished 0.11.9-rc.1 state to a v2 identity with the same Device ID. Preserve the plaintext inbox, exclusions and revocation list; paired devices must pair again. Old v1 ciphertext is rejected.
+
+### Direct LAN and discovery
+
+- Listen only on user-approved private IPv4 / IPv6 ULA interfaces; reject loopback, link-local, Docker/WSL/Hyper-V and VPN adapters unless explicitly selected. Never bind a public wildcard listener.
+- Add mDNS/DNS-SD (`_chatds-sync._tcp`) with one socket per selected interface and a scoped ChatDS multicast fallback when UDP 5353 is already owned by another app. Manual IP entry remains for networks without multicast.
+- Add a discovery/pairing section in Settings: nearby devices, safety number and short check code, explicit pairing, interface selection, diagnostics, and a Windows Defender Firewall helper that prints or applies a reversible program/port/Private/local-subnet rule. The firewall is never disabled.
+- Clear discovery failures are reported separately (no private interface, mDNS unavailable, no peer found, Windows inbound blocked, version mismatch).
+
+### Verification
+
+- 201 automated tests (shared 21, sidecar 3, main/client 177; one real-state test skipped unless `CHATDS_REAL_STATE` is set), plus the real-state forward-secrecy run.
+- Real Windows 11 DSH ↔ Linux DSH: automatic discovery both ways, discovery-based pairing, bidirectional LAN sync without SSH tunnelling, Tailscale or port forwarding, offline queue delivery after reconnect, and restart persistence.
+- Windows Defender Firewall was the Linux → Windows blocker; the minimal scoped rule is documented and generated by the app.
+
+### Not tested in this release gate
+
+- Real macOS, OneDrive, third-party remote WebDAV, Android and other optional adapters. These are recorded as NOT TESTED/BLOCKED in the release reports.
+
+## 0.11.9-rc.1 (2026-11-23, local candidate)
+
+- Scope individual messages and branches to their owning conversation. Bind confirmation to the current device keys, and pause new dispatch while trust or policy changes are being committed.
+- Keep OneDrive and WebDAV credentials in memory. Remove older stored cloud credentials when the Sharing component is next enabled.
+- Verify existing WebDAV ciphertext on write conflict and conditionally repair corrupt objects with a strong ETag. Back off on file API throttling.
+
+Validation and remaining release gates are recorded under `reports/chatds-data-sharing-release/`.
+
+## 0.11.8 (2026-11-23)
+
+- Large DeepSeek history archives can now be previewed and imported. ZIP uploads use temporary files and support up to 256 MiB and 1,000 chats.
+- Appearance settings now let users customize and reset the sidebar title text, font size, color, and weight.
+
 ## 0.11.7 (2026-11-23)
 
 Two display fixes from desktop feedback.

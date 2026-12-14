@@ -50,3 +50,5 @@
   color: var(--dsw-alias-label-secondary, #777);
   font-size: 12px;
 }
+
+.inlineActions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }

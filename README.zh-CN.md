@@ -75,7 +75,7 @@ dsh plugin --profile web add dsh-webdemo-chatds
 
 - **关于费用**：本插件不提供免费额度，实际消耗取决于你选择的模型和 API 服务；插件只是帮你减少纯聊天时不必要的工具上下文开销。
 - **关于隐私与文件**：模型密钥统一由 DSH 托管，插件不会索要你的 API Key；本地目录检索默认关闭且严格只读。上传给云端模型的附件遵循对应模型服务商的隐私政策。
-- **兼容性**：需要安装 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)，源码开发需要 Node.js 22+ 与 pnpm。
+- **兼容性**：需要 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) **0.3.0-rc.2 及以上（低于 0.4.0）**；DSH 0.2.x 请使用 WebChat 0.12.6 或更早版本。源码开发需要 Node.js **24.22.3+** 与 pnpm。
 
 ---
 

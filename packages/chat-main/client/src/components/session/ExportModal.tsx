@@ -7,7 +7,7 @@ import { Button } from '../base/Button.js'
 import { showToast } from '../base/toastState.js'
 import styles from './ImportModal.module.css'
 
-export function ExportModal({ onClose, sessionId }: { onClose: () => void; sessionId?: string }) {
+export function ExportModal({ onClose, sessionId }: { onClose?: () => void; sessionId?: string }) {
   const t = useTranslate()
   const sessions = useChatStore((state) => state.sessions)
   const [selected, setSelected] = useState(new Set(sessionId ? [sessionId] : []))
@@ -27,17 +27,16 @@ export function ExportModal({ onClose, sessionId }: { onClose: () => void; sessi
         : await api.exportSessions(ids)
       if (!saved) return
       showToast(location.protocol === 'dsh-app:' ? t('exportSavedToast') : t('exportDownloadStartedToast'))
-      onClose()
+      onClose?.()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     } finally {
       setBusy(false)
     }
   }
-  return <Modal title={t('exportModalTitle')} onClose={() => { if (!busy) onClose() }} closable={!busy} footer={
-    <Button variant="outlined" disabled={busy || !ids.length} onClick={() => void download()}>{busy ? t('exportDownloading') : t('exportAllDownload')}</Button>
-  }>
-    <div className={styles.body}>
+  const actions = <Button variant="outlined" disabled={busy || !ids.length} onClick={() => void download()}>{busy ? t('exportDownloading') : t('exportAllDownload')}</Button>
+  const content = <div className={styles.body}>
+      <p className={styles.note}>{t('exportStorageScope')}</p>
       {error && <p role="alert">{error}</p>}
       {!sessionId && visible.length > 0 &&
         <Button variant="outlined" disabled={busy} onClick={() => {
@@ -67,5 +66,7 @@ export function ExportModal({ onClose, sessionId }: { onClose: () => void; sessi
       </select></label>}
       <p className={styles.note}>{t('exportFormatNote')}</p>
     </div>
-  </Modal>
+  return onClose
+    ? <Modal title={t('exportModalTitle')} onClose={() => { if (!busy) onClose() }} closable={!busy} footer={actions}>{content}</Modal>
+    : <>{content}<div className={styles.inlineActions}>{actions}</div></>
 }

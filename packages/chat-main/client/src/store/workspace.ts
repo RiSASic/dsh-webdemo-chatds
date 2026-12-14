@@ -11,7 +11,12 @@
  */
 
 import { create } from 'zustand'
+import { reserveAttachmentName } from '../services/attachmentNames.js'
 import { api, streamTurn } from '../services/api.js'
+import { matchesRefusal, useChatDesign } from '../services/chatDesign.js'
+import { buildReplyView } from '../services/chat/view.js'
+import { readLocalReply } from '../services/speech/read-reply.js'
+import { translate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
 import { showToast } from '../components/base/toastState.js'
 import {
@@ -47,11 +52,14 @@ export interface SessionInputState {
   localSearch: boolean
 }
 
+type DraftUpload = { file: File; error?: string }
+
 type ChatState = {
   ready: boolean
   initError: boolean
   /** 仅列表元数据,按 updatedAt 降序;流式消息更新不会改变此数组。 */
   sessions: WireSessionSummary[]
+  pinPending: Record<string, boolean>
   sessionCache: Record<string, Session>
   sessionLoadErrors: Record<string, boolean>
   /** null 表示新对话(欢迎页) */
@@ -66,6 +74,7 @@ type ChatState = {
   draftInput: SessionInputState
   /** 待上传附件(按会话;发送后由消息携带) */
   pendingAttachments: Record<string, WireAttachment[]>
+  draftUploads: Record<string, DraftUpload[]>
   /** 设置(P2-I) */
   settings: WorkspaceSettings | null
   /** R8:回合完成计数(状态条等轻量订阅按它刷新,避免读取整个会话)。 */
@@ -92,6 +101,7 @@ export const useChatStore = create<ChatState>(() => ({
   ready: false,
   initError: false,
   sessions: [],
+  pinPending: {},
   sessionCache: {},
   sessionLoadErrors: {},
   activeId: null,
@@ -100,6 +110,7 @@ export const useChatStore = create<ChatState>(() => ({
   input: {},
   draftInput: defaultInput(null),
   pendingAttachments: {},
+  draftUploads: {},
   settings: null,
   settledTick: 0,
   draftTexts: {},
@@ -124,12 +135,40 @@ export const setRichLedgerOk = (ok: boolean | null): void => {
   set(() => ({ richLedgerOk: ok }))
 }
 
-const sortSessions = (sessions: WireSessionSummary[]) =>
-  [...sessions].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt)
+let listRequest = 0
+const sessionUpdates = (() => {
+  try {
+    return typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined'
+      ? new BroadcastChannel('chatds:' + window.location.pathname + ':sessions') : undefined
+  } catch { return undefined }
+})()
+
+function updatePin(sessionId: string, pinned: boolean) {
+  set((state) => ({
+    sessions: state.sessions.map((session) => session.id === sessionId ? { ...session, pinned } : session),
+  }))
+}
 
 export const setSessionPinned = async (sessionId: string, pinned: boolean) => {
-  await api.setPinned(sessionId, pinned)
-  await refreshSessions()
+  const current = get().sessions.find(({ id }) => id === sessionId)
+  if (!current || get().pinPending[sessionId] || Boolean(current.pinned) === pinned) return
+  set((state) => ({ pinPending: { ...state.pinPending, [sessionId]: true } }))
+  updatePin(sessionId, pinned)
+  try {
+    await api.setPinned(sessionId, pinned)
+    listRequest++
+    notifySessionListChanged()
+  } catch (error) {
+    updatePin(sessionId, Boolean(current.pinned))
+    listRequest++
+    throw error
+  } finally {
+    set((state) => {
+      const pinPending = { ...state.pinPending }
+      delete pinPending[sessionId]
+      return { pinPending }
+    })
+  }
 }
 
 export const setSessionArchived = async (sessionId: string, archived: boolean) => {
@@ -154,31 +193,49 @@ const updateSession = (id: string, updater: (session: Session) => Session) => {
 }
 
 /** 刷新列表(不打断流式;失败静默,下次操作再试)。 */
-export const refreshSessions = async (): Promise<void> => {
+export const refreshSessions = async (required = false): Promise<void> => {
+  const request = ++listRequest
   try {
     const { sessions } = await api.listSessions()
-    set(() => ({ sessions: sortSessions(sessions) }))
-  } catch {
+    if (request !== listRequest) return
+    set((state) => {
+      const pending = new Map(state.sessions.filter(({ id }) => state.pinPending[id]).map(({ id, pinned }) => [id, pinned]))
+      const sessionCache = { ...state.sessionCache }
+      for (const { id, title } of sessions) {
+        if (sessionCache[id] && sessionCache[id].title !== title) sessionCache[id] = { ...sessionCache[id], title }
+      }
+      return { sessionCache, sessions: sessions.map((session) => pending.has(session.id) ? { ...session, pinned: pending.get(session.id) } : session) }
+    })
+  } catch (error) {
+    if (required) throw error
     // 列表刷新失败不打扰聊天
   }
 }
+
+sessionUpdates?.addEventListener('message', () => void refreshSessions())
+
+export function notifySessionListChanged() {
+  sessionUpdates?.postMessage('refresh')
+}
+if (typeof window !== 'undefined') window.addEventListener('focus', () => void refreshSessions())
 
 export const initStore = async (): Promise<void> => {
   try {
     const [models, settings] = await Promise.all([
       api.models().catch(() => null),
       api.getSettings().catch(() => null),
-      refreshSessions(),
+      refreshSessions(true),
     ] as const)
     const resolved = settings as WorkspaceSettings | null
     set(() => ({
       ready: true,
+      initError: false,
       models: models as WireModelCatalog | null,
       settings: resolved,
       draftInput: defaultInput(resolved),
     }))
   } catch {
-    set(() => ({ ready: true, initError: true }))
+    set(() => ({ ready: false, initError: true }))
   }
 }
 
@@ -210,9 +267,9 @@ export const updateInputState = (sessionId: string | null, patch: Partial<Sessio
 }
 
 /** 打开会话:拉取历史(Host → DSH Session 权威回放)+ 恢复会话偏好。 */
-export const openSession = async (id: string): Promise<void> => {
+export const openSession = async (id: string, reload = false): Promise<void> => {
   set(() => ({ activeId: id }))
-  if (getSession(id) !== undefined) return
+  if (!reload && getSession(id) !== undefined) return
   try {
     const [wire, prefs] = await Promise.all([
       api.getSession(id),
@@ -240,6 +297,8 @@ export const openSession = async (id: string): Promise<void> => {
             updatedAt: wire.updatedAt,
             messages: wire.messages,
             versions: wire.versions,
+            versionSources: wire.versionSources,
+            provenance: wire.provenance,
           },
         },
         sessionLoadErrors: { ...state.sessionLoadErrors, [id]: false },
@@ -251,6 +310,15 @@ export const openSession = async (id: string): Promise<void> => {
   }
 }
 
+export const clearHistoryCache = (): void => {
+  set((state) => ({
+    sessionCache: Object.fromEntries(Object.entries(state.sessionCache).filter(([id]) =>
+      id === state.activeId || Object.hasOwn(state.streaming, id))),
+    sessionLoadErrors: {},
+  }))
+  void refreshSessions()
+}
+
 export const closeSession = (): void => {
   set(() => ({ activeId: null }))
 }
@@ -260,9 +328,9 @@ export const selectSessionVersion = async (id: string, messageId: string) => {
   await refreshVersionPath(id)
 }
 
-async function refreshVersionPath(id: string): Promise<void> {
+export async function refreshVersionPath(id: string): Promise<void> {
   const wire = await api.getSession(id)
-  updateSession(id, (session) => ({ ...session, messages: wire.messages, versions: wire.versions }))
+  updateSession(id, (session) => ({ ...session, messages: wire.messages, versions: wire.versions, versionSources: wire.versionSources, provenance: wire.provenance }))
 }
 
 /**
@@ -281,7 +349,13 @@ export const createSession = async (
       draftTexts[id] = draftTexts['new']
       delete draftTexts['new']
     }
+    const draftUploads = { ...state.draftUploads }
+    if (opts.carryDraft && draftUploads.new) {
+      draftUploads[id] = draftUploads.new
+      delete draftUploads.new
+    }
     return {
+      draftUploads,
       sessionCache: {
         ...state.sessionCache,
         [id]: { id, title: '新对话', createdAt: Date.now(), updatedAt: Date.now(), messages: [] },
@@ -291,7 +365,7 @@ export const createSession = async (
     }
   })
   set(() => ({ activeId: id }))
-  await refreshSessions()
+  void refreshSessions()
   return id
 }
 
@@ -309,10 +383,13 @@ export const deleteSession = async (id: string): Promise<void> => {
     delete pending[id]
     const draftTexts = { ...state.draftTexts }
     delete draftTexts[id]
+    const draftUploads = { ...state.draftUploads }
+    delete draftUploads[id]
     return {
       sessionCache: cache,
       input,
       pendingAttachments: pending,
+      draftUploads,
       draftTexts,
       activeId: state.activeId === id ? null : state.activeId,
     }
@@ -345,6 +422,53 @@ export const uploadAttachment = async (sessionId: string, file: File): Promise<v
   }))
 }
 
+let creatingAttachmentDraft: Promise<string> | undefined
+
+function updateDraftUploads(key: string, update: (queue: DraftUpload[]) => DraftUpload[]) {
+  set((state) => ({ draftUploads: { ...state.draftUploads, [key]: update(state.draftUploads[key] ?? []) } }))
+}
+
+export function discardDraftUpload(sessionId: string | null, file: File) {
+  updateDraftUploads(sessionId ?? 'new', (queue) => queue.filter((entry) => entry.file !== file))
+}
+
+export async function queueDraftAttachments(sessionId: string | null, input: SessionInputState, files: File[], retry = false) {
+  if (!files.length) return
+  const key = sessionId ?? 'new'
+  const state = get()
+  const names = [
+    ...(state.pendingAttachments[key] ?? []).map(({ name }) => name),
+    ...(state.draftUploads[key] ?? []).map(({ file }) => file.name),
+  ]
+  const reserved = new Set(names.map((name) => name.normalize('NFC').toLowerCase()))
+  const queued = retry ? files : files.map((file) => {
+    const name = reserveAttachmentName(reserved, file.name)
+    return name === file.name ? file : new File([file], name, { type: file.type, lastModified: file.lastModified })
+  })
+  updateDraftUploads(key, (queue) => retry
+    ? queue.map((item) => files.includes(item.file) ? { file: item.file } : item)
+    : [...queue, ...queued.map((file) => ({ file }))])
+  let id = sessionId
+  try {
+    id ??= await (creatingAttachmentDraft ??= createSession(input, { draft: true, carryDraft: true })
+      .finally(() => { creatingAttachmentDraft = undefined }))
+    for (const file of queued) {
+      const target = id
+      if (!get().draftUploads[target]?.some((item) => item.file === file)) continue
+      try {
+        await uploadAttachment(target, file)
+        discardDraftUpload(target, file)
+      } catch (error) {
+        const description = error instanceof Error ? error.message : String(error)
+        updateDraftUploads(target, (queue) => queue.map((item) => item.file === file ? { file, error: description } : item))
+      }
+    }
+  } catch (error) {
+    const description = error instanceof Error ? error.message : String(error)
+    updateDraftUploads(id ?? key, (queue) => queue.map((item) => queued.includes(item.file) ? { ...item, error: description } : item))
+  }
+}
+
 export const removeAttachment = async (sessionId: string, id: string): Promise<void> => {
   await api.deleteAttachment(sessionId, id)
   updateSession(sessionId, (session) => ({
@@ -368,6 +492,11 @@ export const runLocalSearchPreview = async (query: string): Promise<LocalSearchR
 export const updateSettings = async (patch: Partial<WorkspaceSettings>): Promise<WorkspaceSettings> => {
   const settings = await api.updateSettings(patch)
   applySettings(settings)
+  if (typeof BroadcastChannel !== 'undefined') {
+    const channel = new BroadcastChannel('chatds:settings')
+    channel.postMessage('refresh')
+    channel.close()
+  }
   await refreshModelCatalog()
   return settings
 }
@@ -453,13 +582,15 @@ const streamTurnLoop = async (args: {
   const { sessionId, content, options, attachments, allowAttachmentUpload, edit, replyId, questionId, baseBlocks } = args
   const controller = new AbortController()
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
-  const patchReply = (updater: (current: AssistantMessage) => AssistantMessage) => {
-    updateSession(sessionId, (session) => ({
-      ...session,
-      messages: session.messages.map((message) =>
-        message.id === replyId && message.role === 'assistant' ? updater(message) : message
-      ),
-    }))
+  // The session list changes on turns and titles, not on each streamed token.
+  const patchReply = (next: AssistantMessage) => {
+    set((state) => {
+      const session = state.sessionCache[sessionId]
+      if (!session) return state
+      const messages = session.messages.map((message) =>
+        message.id === replyId && message.role === 'assistant' ? next : message)
+      return { sessionCache: { ...state.sessionCache, [sessionId]: { ...session, messages } } }
+    })
   }
   const blockIndexes = new Map<number, number>()
   let settled = false
@@ -494,7 +625,7 @@ const streamTurnLoop = async (args: {
         case 'event': {
           const merged = applyEvent(current, frame.event, Date.now(), blockIndexes)
           current = merged
-          patchReply(() => merged)
+          patchReply(merged)
           break
         }
         case 'settled': {
@@ -503,11 +634,15 @@ const streamTurnLoop = async (args: {
           // 续写:Host 只回新块,并入原回复;其余:采用权威回复与其持久 id
           const merged: AssistantMessage = baseBlocks !== undefined
             ? { ...authoritative, id: replyId, blocks: [...baseBlocks, ...authoritative.blocks], prefix: true }
-            : { ...authoritative, id: authoritative.id !== 'pending' && authoritative.id !== '' ? authoritative.id : replyId }
+            : { ...authoritative, id: authoritative.id !== 'pending' && authoritative.id !== '' ? authoritative.id : replyId, renderKey: replyId }
           // R8:回合真实账单(cost-meter 产物;仅当回合有账目时携带)
           if (frame.cost !== undefined) merged.cost = frame.cost
           current = merged
-          patchReply(() => merged)
+          patchReply(merged)
+          if (get().activeId === sessionId && useChatDesign.getState().design.autoRead && merged.status === 'done' && merged.stopReason !== 'refusal') {
+            const answer = buildReplyView(merged, false).answer?.text
+            if (answer) readLocalReply(answer)
+          }
           // 通知状态条等轻量订阅刷新费用/上下文
           set((state) => ({ settledTick: state.settledTick + 1 }))
           if (frame.title !== undefined) {
@@ -523,7 +658,7 @@ const streamTurnLoop = async (args: {
             { kind: 'stream', message: frame.error.message, code: frame.error.code, status: frame.error.status },
           )
           current = failed
-          patchReply(() => failed)
+          patchReply(failed)
           break
         }
         case 'start':
@@ -555,6 +690,7 @@ const streamTurnLoop = async (args: {
           break
       }
     }
+    if (!settled && current.status !== 'error') throw new Error(translate('streamEndedEarly'))
   } catch (error) {
     // fetch 中断(用户取消)→ 按 stopped 收尾;Host 已按 stopped 落盘
     if (!controller.signal.aborted) {
@@ -564,10 +700,10 @@ const streamTurnLoop = async (args: {
         Date.now(),
         { kind: 'network', message: error instanceof Error ? error.message : String(error) },
       )
-      patchReply(() => failed)
+      patchReply(failed)
     } else {
       const stopped = settleReply(current, 'stopped', Date.now())
-      patchReply(() => stopped)
+      patchReply(stopped)
     }
   } finally {
     if (settled && edit !== undefined) await refreshVersionPath(sessionId).catch(() => {})
@@ -578,6 +714,11 @@ const streamTurnLoop = async (args: {
     })
     // 拉权威终态(标题/用量已由 Host 落盘)
     await refreshSessions()
+    if (settled && get().settings?.compatTitle) {
+      for (const delay of [1000, 3500, 8500, 26000]) {
+        setTimeout(() => { if (get().settings?.compatTitle) void refreshSessions() }, delay)
+      }
+    }
   }
 }
 
@@ -641,6 +782,11 @@ export const sendMessage = async (sessionArg: Session | null, content: string, o
  */
 export const editMessage = async (sessionId: string, messageId: string, content: string): Promise<boolean> => {
   const text = content.trim()
+  const { refusal } = useChatDesign.getState().design
+  if (matchesRefusal(text, refusal)) {
+    showToast(refusal.message.trim() || translate('localInputRefusal'))
+    return false
+  }
   const session = getSession(sessionId)
   if (session === undefined || getStreamController(sessionId) !== undefined) return false
   const index = session.messages.findIndex((message) => message.id === messageId)
