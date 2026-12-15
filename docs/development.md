@@ -8,14 +8,14 @@
 | `packages/chat-main` | The plugin: Cordis host (`src/host/`), hand-written client bootstrap (`client.js`), React page (`client/`), published npm package `dsh-webdemo-chatds`. |
 | `packages/chat-sidecar` | Agent side-chat component scaffold (bundle row disabled by default). |
 
-## Build & test (Node 24.22.3 / Linux; 0.13.0)
+## Build & test (Node 24.22.3 / Linux; 0.13.1)
 
 ```bash
 pnpm install
 pnpm --filter @dsh-chat/shared run build    # FIRST: the protocol core (client typecheck depends on its output)
 pnpm -r run typecheck                       # all packages
-pnpm -r run test                            # shared, main, sidecar and client suites
 pnpm --filter dsh-webdemo-chatds run build  # host bundle (tsdown) + client page (rspack)
+pnpm -r run test                            # shared, main, sidecar and client suites
 cd packages/chat-main && pnpm pack --pack-destination ../../dist-packages
 ```
 
@@ -43,6 +43,7 @@ The isolated profile starts with only `@deepseek-ai/dsh-base` + the plugin; add 
 
 ## Acceptance history
 
+- 0.13.1 (Linux DSH Web, DSH 0.3.0-rc.2 / Node 24.22.3): typecheck, build and 265 tests passed with 1 skipped; an isolated-host check confirmed admitted health, page and icon routes for the Desktop-style forwarded request. Live-host re-acceptance items are listed in known-limitations.
 - 0.13.0 (Linux DSH Web, DSH 0.3.0-rc.2 / Node 24.22.3): typecheck, build and 263 tests passed with 1 skipped; live-host re-acceptance items are listed in known-limitations.
 - R8.2 (Windows Desktop, DSH 44.7.0 / runtime rc.5): 125 host unit tests, native UI regression, desktop acceptance — internal round.
 - R8.3 (Linux DSH Web, DSH 0.2.2-rc.3 / Node 22): 150 tests, real-model round-trip via account token, settings/file-authorization/session persistence across restarts, uninstall/reinstall — the round that produced the first public release.

@@ -14,7 +14,13 @@ import { SharingStateFile, stateDirectory } from './sharing/state.js'
 import type { SharingWorkspace } from './sharing/workspace.js'
 
 export const name = 'chatds-sharing'
-export const inject = ['chatdsSharingWorkspace', 'webServer', 'connection', 'credentials'] as const
+export const inject = [
+  'chatdsSharingWorkspace',
+  'webServer',
+  'connection',
+  'connection.authentication',
+  'credentials',
+] as const
 
 const bodyLimit = 18 * 1024 * 1024
 async function body(req: IncomingMessage): Promise<unknown> {

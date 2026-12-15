@@ -1,13 +1,13 @@
 # Known Limitations
 
-Kept truthful and version-stamped. Last updated: 2026-12-15 (0.13.0).
+Kept truthful and version-stamped. Last updated: 2026-12-15 (0.13.1).
 
 ## Not verified (implemented, but no real-usage acceptance)
 
 - **Real web search billing**: the search protocol path is implemented and protocol-tested; real search with the official API was not exercised in acceptance (cost confirmation belongs to the user).
 - **Voice transcription**: depends on the DeepSeek ASR endpoint and credentials; not exercised on Linux.
 - **IME composition edge cases** and exhaustive font-size/width layout matrices.
-- **DSH 0.3.0-rc.2 live-host re-verification**: 0.13.0 passes typecheck, build and automated tests; login-expiry handling, API-key/account auth, persistence and Shadow DOM panel remount have not yet been re-accepted on a live host.
+- **DSH 0.3.0-rc.2 live-host re-verification**: 0.13.1 passes typecheck, build and automated tests; an isolated-host check covers forwarded health, page and icon requests. Login-expiry handling, API-key/account auth, persistence and Shadow DOM panel remount have not yet been re-accepted on a live host.
 
 ## Environment boundaries
 

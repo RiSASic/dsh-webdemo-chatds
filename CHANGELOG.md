@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. Versions follow semver; pre-release versions use `-rc.N` and were published under the `next` npm dist-tag; stable-line releases publish as `latest`.
 
+## 0.13.1 (2026-12-15)
+
+- Fix host routes returning HTTP 400 on DSH 0.3.0-rc.2: the plugin now injects the `connection.authentication` sub-service that `connection.admit()` reads in the caller's fiber. Health, page, asset and API routes are admitted again, so DSH Web and Desktop no longer show the WebChat panel as disabled and the sidebar icon loads.
+- Inject the same sub-service in the optional sharing plugin and add a regression test that loads the built host entry with the real Cordis runtime and asserts the `connection.authentication` injection required by `connection.admit()`.
+
 ## 0.13.0 (2026-12-15)
 
 - Adapt to DeepSeek Harness 0.3.0-rc.2: raise peer/runtime requirements to DSH `>=0.3.0-rc.2 <0.4.0-0` and Node `>=24.22.3`; remove the immediate client-load declaration.

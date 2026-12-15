@@ -6,7 +6,9 @@ import { ChatDSSessionBridge } from './session-bridge.js'
  * - 路由: ctx.webServer.register()(dsh-host-webserver/src/index.ts:445),
  *   全部用 ctx.effect 包裹,插件停用即注销(cordis fiber 语义)。
  * - 鉴权: ctx.connection.admit(req)(dsh-client-connection/src/rpc-host.ts),
- *   与官方 /api 网关同一道 Host/Origin 栅栏;永不向浏览器返回凭证。
+ *   与官方 /api 网关同一道 Host/Origin 栅栏;admit() 在消费者 fiber 内访问
+ *   connection.authentication 子服务,因此必须同时 inject 该服务。
+ *   永不向浏览器返回凭证。
  * - 会话: ctx.sessions(dsh-session)+ ctx.sessionPersistence(dsh-session-persistence)
  *   + 官方 JSONL 后端(dsh-session-persistence-jsonl,由 dsh-base 挂载)。
  * - 凭证: ctx.deepseekAuth.authorize。
@@ -45,6 +47,7 @@ export const name = 'chat-workspace-main'
 export const inject = [
   'webServer',
   'connection',
+  'connection.authentication',
   'sessions',
   'sessionData',
   'deepseekAuth',
